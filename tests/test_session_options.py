@@ -123,11 +123,26 @@ class TestOptionChecks:
         with pytest.raises(ValueError, match=message):
             ThinkingPromptSession(**kwargs)
 
+    def test_prompt_toolkits_own_histories_and_completers_are_taken(self, tmp_path):
+        from prompt_toolkit.completion import FuzzyCompleter, ThreadedCompleter, WordCompleter
+        from prompt_toolkit.history import FileHistory, InMemoryHistory, ThreadedHistory
+
+        words = WordCompleter(["a"])
+        for history in (InMemoryHistory(), FileHistory(str(tmp_path / "h")), ThreadedHistory(InMemoryHistory())):
+            ThinkingPromptSession(history=history)
+        for completer in (words, FuzzyCompleter(words), ThreadedCompleter(words)):
+            ThinkingPromptSession(completer=completer)
+
     @pytest.mark.parametrize("kwargs,message", [
         ({"spinner": ("a", "b")}, r"^spinner must be a Spinner or None, got \('a', 'b'\)$"),
         ({"app_info": "MyApp"}, r"^app_info must be an AppInfo or None, got 'MyApp'$"),
         ({"theme": 5}, r"^theme must be a theme name or a ThinkingPromptStyles, got 5$"),
-    ], ids=["spinner", "app_info", "theme"])
+        # The "Press ENTER" screen at start and at every Enter (no line
+        # reached the handler), or at every key.
+        ({"history": "~/.myapp_history"},
+         r"^history must be a prompt_toolkit History or None, got '~/\.myapp_history'$"),
+        ({"completer": len}, r"^completer must be a prompt_toolkit Completer or None, got <built-in function len>$"),
+    ], ids=["spinner", "app_info", "theme", "history", "completer"])
     def test_an_object_of_the_wrong_kind_raises_type_error(self, kwargs, message):
         """As a dialog's ButtonConfigs and fields do: spinner=5 raised
         ValueError, app_info="MyApp" failed when the app started, and

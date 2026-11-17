@@ -287,7 +287,9 @@ class ThinkingPromptSession:
 
         Raises:
             TypeError: If spinner isn't a Spinner or None, app_info an
-                AppInfo or None, or theme a str or a ThinkingPromptStyles.
+                AppInfo or None, history a prompt_toolkit History or None,
+                completer a prompt_toolkit Completer or None, or theme a
+                str or a ThinkingPromptStyles.
             ValueError: If an option is out of range or of the wrong kind:
                 thinking_max_lines isn't an int of at least 0,
                 transcript_limit one of at least 0 (or None), or
@@ -320,6 +322,10 @@ class ThinkingPromptSession:
             raise TypeError(f"spinner must be a Spinner or None, got {spinner!r}")
         if app_info is not None and not isinstance(app_info, AppInfo):
             raise TypeError(f"app_info must be an AppInfo or None, got {app_info!r}")
+        if history is not None and not isinstance(history, History):
+            raise TypeError(f"history must be a prompt_toolkit History or None, got {history!r}")
+        if completer is not None and not isinstance(completer, Completer):
+            raise TypeError(f"completer must be a prompt_toolkit Completer or None, got {completer!r}")
 
         _check_shown_text("message", message)
         _check_shown_text("status_text", status_text, rich=True)

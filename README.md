@@ -171,7 +171,8 @@ str), out of range, or not one of its choices raises `ValueError`. An
 argument that isn't the kind of object it must be (a `Dialog` for
 `show_dialog()`, a dialog's fields and `ButtonConfig`s, a mapping for
 `values=`, a `Spinner`, an `AppInfo`, a theme name or
-`ThinkingPromptStyles`, a coroutine for `query()`, a function for a
+`ThinkingPromptStyles`, a prompt_toolkit `History` or `Completer` for
+`history=` or `completer=`, a coroutine for `query()`, a function for a
 handler or a callback) raises `TypeError`.
 Options and a spinner's frames are a list or a tuple of strs: a set (its
 order changes from run to run) or a generator raises `ValueError`.
