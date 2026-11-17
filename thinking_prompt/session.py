@@ -1515,7 +1515,12 @@ class ThinkingPromptSession:
 
         Returns:
             The handler function (unchanged).
+
+        Raises:
+            TypeError: If func isn't callable.
         """
+        if not callable(func):
+            raise TypeError(f"on_input() takes a function, got {func!r}")
         self._input_handler = func
         return func
 
@@ -1823,6 +1828,7 @@ class ThinkingPromptSession:
 
         Raises:
             ValueError: If no handler is provided and none was registered.
+            TypeError: If the handler isn't callable.
 
         Example:
             # Option 1: Pass handler directly
@@ -1840,12 +1846,14 @@ class ThinkingPromptSession:
 
             await session.run_async()  # Uses registered handler
         """
-        effective_handler = handler or self._input_handler
+        effective_handler = handler if handler is not None else self._input_handler
         if effective_handler is None:
             raise ValueError(
                 "No handler provided. Either pass a handler to run_async() "
                 "or register one with @session.on_input decorator."
             )
+        if not callable(effective_handler):
+            raise TypeError(f"run_async() takes a function, got {effective_handler!r}")
         async with self:
             # The input loop runs in a task of its own: boxes a sync handler
             # opens are its own, not the app's (an app's startup box is).
@@ -1964,6 +1972,7 @@ class ThinkingPromptSession:
 
         Raises:
             ValueError: If no handler is provided and none was registered.
+            TypeError: If the handler isn't callable.
         """
         asyncio.run(self.run_async(handler))
 
