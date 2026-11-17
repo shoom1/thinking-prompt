@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import ctypes
 import logging
 import os
 import select
 import sys
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import (
     TYPE_CHECKING,
@@ -114,17 +115,45 @@ def _keys_waiting(inp: Input) -> bool:
     (an input with no descriptor or handle)."""
     try:
         if sys.platform == "win32":
-            from ctypes import windll
-
-            # The console's input handle, or a pipe input's event: signaled
-            # while input waits. Only Windows inputs have one (an Input in
-            # general doesn't: AttributeError, below).
-            handle = cast("Any", inp).handle
-            return bool(windll.kernel32.WaitForSingleObject(handle, 0) == 0)
+            # Only Windows inputs have a handle (an Input in general
+            # doesn't: AttributeError, below).
+            return _console_keys_waiting(cast("Any", inp).handle)
         ready, _, _ = select.select([inp.fileno()], [], [], 0)
         return bool(ready)
     except Exception:
         return False
+
+
+# The console input records looked at: a key press among the first ones.
+_PEEKED_RECORDS = 64
+_KEY_EVENT = 1
+
+
+def _console_keys_waiting(handle: Any) -> bool:
+    """Windows: whether a key press waits on ``handle``, a console's input
+    handle or a pipe input's event. A console's is signaled by any record
+    waiting, a key's release too (the Enter that started the app leaves
+    one), or focus moving, and prompt_toolkit reads only key presses as
+    keys; a pipe input's event is signaled by keys."""
+    from ctypes import byref
+    from ctypes.wintypes import DWORD
+
+    from prompt_toolkit.win32_types import INPUT_RECORD
+
+    kernel32 = cast("Any", ctypes).windll.kernel32
+    if kernel32.WaitForSingleObject(handle, 0) != 0:
+        return False
+    records = (INPUT_RECORD * _PEEKED_RECORDS)()
+    count = DWORD(0)
+    if not kernel32.PeekConsoleInputW(handle, records, _PEEKED_RECORDS, byref(count)):
+        return True  # not a console's: a pipe input's event
+    return _key_pressed(records[: count.value])
+
+
+def _key_pressed(records: Iterable[Any]) -> bool:
+    """Whether console input ``records`` hold a key press, the one kind of
+    record prompt_toolkit reads as a key."""
+    return any(record.EventType == _KEY_EVENT and record.Event.KeyEvent.KeyDown for record in records)
 
 
 def _note(content: object, takes: str) -> str | FormattedText:

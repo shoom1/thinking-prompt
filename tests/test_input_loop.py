@@ -1596,6 +1596,63 @@ class TestQueue:
         assert ran == []
 
 
+def _record(kind: int, down: bool = False):
+    """A Windows console input record: a key (1) pressed or released, or
+    another kind (16, focus; 4, the window's size)."""
+    from prompt_toolkit.win32_types import INPUT_RECORD
+
+    record = INPUT_RECORD()
+    record.EventType = kind
+    if kind == 1:
+        record.Event.KeyEvent.KeyDown = down
+        record.Event.KeyEvent.VirtualKeyCode = 0x0D
+    return record
+
+
+class TestKeysWaitingOnWindows:
+    """A console's input handle is signaled by any record waiting: a key's
+    release (the Enter that started the app leaves one), a focus or a
+    window-size event too. prompt_toolkit reads only key presses, so the
+    typeahead window stayed open until the first key after the UI showed."""
+
+    @pytest.mark.parametrize("records, waiting", [
+        ([], False),
+        ([(1, False)], False),
+        ([(16,), (4,)], False),
+        ([(1, False), (1, True)], True),
+    ], ids=["none", "a key's release", "focus and size", "a release, then a press"])
+    def test_only_a_key_press_is_a_key(self, records, waiting):
+        from thinking_prompt.session import _key_pressed
+
+        assert _key_pressed([_record(*record) for record in records]) is waiting
+
+    @pytest.mark.parametrize("signaled, peeked, waiting", [
+        (False, [], False),
+        (True, [(1, False)], False),
+        (True, [(1, False), (1, True)], True),
+        (True, None, True),
+    ], ids=["nothing waits", "a key's release", "a key press", "not a console (a pipe input's event)"])
+    def test_the_console_is_peeked(self, monkeypatch, signaled, peeked, waiting):
+        import ctypes
+        from types import SimpleNamespace
+
+        from thinking_prompt.session import _console_keys_waiting
+
+        def peek(handle, records, length, count):
+            if peeked is None:
+                return 0  # PeekConsoleInputW fails on a handle that isn't a console's
+            for i, record in enumerate(peeked):
+                records[i] = _record(*record)
+            count._obj.value = len(peeked)
+            return 1
+
+        kernel32 = SimpleNamespace(
+            WaitForSingleObject=lambda handle, timeout: 0 if signaled else 0x102, PeekConsoleInputW=peek
+        )
+        monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
+        assert _console_keys_waiting(5) is waiting
+
+
 class TestTypeahead:
     """Keys typed before the session first asks for input, while the app
     starts (imports, a client's setup): 0.4.1 ran the line and quit on a
