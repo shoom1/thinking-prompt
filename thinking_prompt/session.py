@@ -457,7 +457,7 @@ class ThinkingPromptSession:
         )
 
         # Input history (for up/down arrow)
-        self._input_history = history or InMemoryHistory()
+        self._input_history = history if history is not None else InMemoryHistory()
 
         # Input handler callback (can be set via @on_input decorator or run_async)
         self._input_handler: InputHandler | None = None

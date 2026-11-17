@@ -123,6 +123,17 @@ class TestOptionChecks:
         with pytest.raises(ValueError, match=message):
             ThinkingPromptSession(**kwargs)
 
+    def test_a_history_thats_falsy_while_empty_is_the_one_used(self):
+        """`history or InMemoryHistory()` dropped it for an empty one."""
+        from prompt_toolkit.history import InMemoryHistory
+
+        class Counted(InMemoryHistory):
+            def __len__(self) -> int:
+                return len(self._storage)
+
+        history = Counted()
+        assert ThinkingPromptSession(history=history)._input_history is history
+
     def test_prompt_toolkits_own_histories_and_completers_are_taken(self, tmp_path):
         from prompt_toolkit.completion import FuzzyCompleter, ThreadedCompleter, WordCompleter
         from prompt_toolkit.history import FileHistory, InMemoryHistory, ThreadedHistory

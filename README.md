@@ -1091,6 +1091,7 @@ removed:
 | Options, or a checklist's default, as a set or a generator | A list or a tuple (`sorted(options)` for a set): the rest raise `ValueError` |
 | An option field without `options=` (`SelectField("k", "Level")` drew no options; `ChoiceField` raised `ValueError`) | `options=` is required: leaving it out raises `TypeError` |
 | An `AppInfo` changed after it's made (`app_info.welcome_message = ...`) | `AppInfo` is frozen, as `ButtonConfig` and the fields are: pass a callable `welcome_message`, called each time the banner prints (at start and at `clear()`) |
+| A `history=` or `completer=` that isn't a prompt_toolkit `History` or `Completer` (an object with their methods) | A subclass of them (`prompt_toolkit.history.History`, `prompt_toolkit.completion.Completer`): anything else raises `TypeError` |
 | `AppInfo` text that isn't a str (`version=1.0`; `name=HTML(...)` showed its repr), or a `welcome_message` that's a Rich object or formatted text itself | Strs (`version="1.0"`), and a str or a callable for `welcome_message` (`lambda: Panel(...)`; it may return formatted text now): anything else raises `ValueError` |
 | A dialog's `fields` or `buttons` that aren't a list or tuple of fields or `ButtonConfig`s, or `values=` that isn't a mapping (`values=[("k", 1)]` was ignored) | Raise `TypeError` when the dialog is made, or when it's shown for one set after |
 | `session.layout` | `session.app.layout` |
