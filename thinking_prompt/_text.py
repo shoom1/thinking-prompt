@@ -159,15 +159,24 @@ def _parameters_end(text: str, start: int, pattern: re.Pattern[str]) -> int:
     return end
 
 
+def _capped(parameters: str, cap: int) -> str:
+    """``parameters`` (ASCII digits and ";") with each number at most
+    ``cap`` and written without its leading zeros: the parser int()s every
+    number of a sequence, and int() refuses a string of more than 4,300
+    digits."""
+    def number(n: str) -> str:
+        digits = n.lstrip("0")
+        if len(digits) > len(str(cap)):
+            return str(cap)
+        return str(min(int(digits), cap)) if digits else n[:1]
+
+    return ";".join(number(n) for n in parameters.split(";"))
+
+
 def _color_code(parameters: str) -> str:
     """A color code with ``parameters`` (ASCII digits and ";"), each number
-    at most 255: one over makes a color ("#12c0000") that raises at print,
-    and int() refuses a string of more than 4,300 digits."""
-    numbers = (
-        "" if not n else "255" if len(n.lstrip("0")) > 3 else str(min(int(n), 255))
-        for n in parameters.split(";")
-    )
-    return f"\x1b[{';'.join(numbers)}m"
+    at most 255: one over makes a color ("#12c0000") that raises at print."""
+    return f"\x1b[{_capped(parameters, 255)}m"
 
 
 # Where prompt_toolkit's parser is when a text ends: outside zero-width
@@ -193,7 +202,9 @@ def fixed_sequences(text: str, *, colors_only: bool = False, state: str = OUTSID
     ``state`` (the parser at the start of this one).
 
     The parser raised on a digit that isn't ASCII (int("²")), so a
-    sequence with one is dropped; a color code's numbers are at most 255.
+    sequence with one is dropped; a color code's numbers are at most 255,
+    another sequence's at most 9,999, each written without its leading
+    zeros (int() refuses more than 4,300 digits).
     An escape that isn't a sequence (ESC and the character after it) is
     kept, for the parser to drop; zero-width text is kept as it is (a
     \x01 right after a run is text to the parser, and so it is here).
@@ -256,7 +267,8 @@ def fixed_sequences(text: str, *, colors_only: bool = False, state: str = OUTSID
             pieces.append(_color_code(parameters))
             after_run = False
         elif not colors_only and parameters.replace(";", "").isascii():
-            pieces.append(text[start:pos])
+            # At most 9,999, as the parser caps it.
+            pieces.append(text[start:begin] + _capped(parameters, 9999) + final)
             after_run = False
     if pos < len(text):
         pieces.append(text[pos:])

@@ -722,8 +722,13 @@ _BAD_CODES = {
     "ESC before a cursor move": "\x1b\x1b[K[38;2;300;0;0m",
     "ESC before a C1 CSI": "\x1b\x9b\x1b[38;2;256;0;0m",
     "ESC before a bad digit": "\x1b\x1b[²m[²m",
-    # int() refuses a string of more than 4,300 digits.
+    # int() refuses a string of more than 4,300 digits: the parser int()s
+    # the numbers of every sequence, a cursor move's too.
     "5,000 digits": "\x1b[" + "1" * 5000 + "m",
+    "5,000 zeros before a number": "\x1b[" + "0" * 5000 + "31m",
+    "5,000 zeros in a true color": "\x1b[38;2;" + "0" * 5000 + "1;2;3m",
+    "a 5,000-digit cursor move": "\x1b[" + "9" * 5000 + "C",
+    "5,000 zeros before a cursor move": "\x1b[" + "0" * 5000 + "5C",
     # The parser takes a \x01 right after a run's \x02 as text, and parses
     # what follows it.
     # U+009B starts a sequence as ESC [ does.
