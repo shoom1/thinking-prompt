@@ -103,6 +103,8 @@ def drawn_text(result: object, takes: str) -> AnyFormattedText:
     reads formatted text, a callable it returns called in turn
     (merge_formatted_text() returns one), and checked. ValueError, led by
     ``takes``, when it isn't text; whatever the callables raise, raised."""
+    while callable(result):
+        result = result()
     if result is None or isinstance(result, str):
         return result
     if isinstance(result, tuple):

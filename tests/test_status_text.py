@@ -265,10 +265,14 @@ def _three_jobs_kinds() -> list[Any]:
         lambda: merge_formatted_text([HTML("<b>3 jobs</b>"), " | idle"]),
         lambda: Template("{} | idle").format(HTML("<b>3 jobs</b>")),
         lambda: lambda: "3 jobs | idle",
+        lambda: lambda: (("bold", "3 jobs"), ("", " | idle")),
     ]
 
 
-_THREE_JOBS_IDS = ["tuple of pairs", "merge_formatted_text", "Template", "callable returning a callable"]
+_THREE_JOBS_IDS = [
+    "tuple of pairs", "merge_formatted_text", "Template", "callable returning a callable",
+    "callable returning a callable returning a tuple",
+]
 
 
 class TestTextOfEveryKindIsDrawn:
@@ -277,7 +281,7 @@ class TestTextOfEveryKindIsDrawn:
     Template.format()), which prompt_toolkit calls again, drew nothing."""
 
     @pytest.mark.parametrize("name", ["status_text", "message"])
-    @pytest.mark.parametrize("index", range(4), ids=_THREE_JOBS_IDS)
+    @pytest.mark.parametrize("index", range(len(_THREE_JOBS_IDS)), ids=_THREE_JOBS_IDS)
     async def test_it_is_drawn(self, name, index):
         import asyncio
 
