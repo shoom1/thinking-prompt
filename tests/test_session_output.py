@@ -807,6 +807,26 @@ class TestMalformedColorCodes:
 
         assert _shown(_terminal(print_and_repaint)).count("after") == 2
 
+    @pytest.mark.parametrize("code", _BAD_CODES.values(), ids=_BAD_CODES.keys())
+    def test_a_welcome_message_with_one_prints_and_repaints(self, code: str):
+        """A banner's color codes are kept, made safe: one raised when the
+        session started."""
+        from thinking_prompt import AppInfo
+
+        def print_and_repaint(session: ThinkingPromptSession) -> None:
+            session._print_welcome()
+            session._display.print_now(session.app.output, session._display.printed_contents())
+
+        raw = _terminal(print_and_repaint, app_info=AppInfo(name="App", welcome_message=f"before {code}inside\x1b[0m after"))
+        assert _shown(raw).count("after") == 2
+
+    def test_a_welcome_messages_escapes_other_than_colors_are_dropped(self):
+        from thinking_prompt import AppInfo
+
+        raw = _terminal(lambda s: s._print_welcome(), app_info=AppInfo(name="App", welcome_message=f"Hi {_INJECTED} \x1b[31mred\x1b[0m"))
+        assert "\x1b]0;" not in raw and "\x01" not in raw
+        assert "\x1b[31m" in raw or "\x1b[0;31m" in raw
+
     @pytest.mark.parametrize("path", ["markdown", "rich", "code"])
     def test_a_cursor_move_isnt_spaces(self, path: str):
         """\x1b[9999C made 9,999 spaces."""

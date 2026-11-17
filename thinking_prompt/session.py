@@ -950,7 +950,10 @@ class ThinkingPromptSession:
             return
 
         content = self._app_info.get_welcome_content()
-        self._display.welcome(content)
+        try:
+            self._display.welcome(content)
+        except ValueError:
+            logger.exception("The welcome_message callable's result isn't text; nothing is printed")
 
     # =========================================================================
     # Thinking API

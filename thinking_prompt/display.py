@@ -23,8 +23,9 @@ from prompt_toolkit.formatted_text import (
 from prompt_toolkit.renderer import print_formatted_text as print_to_output
 from prompt_toolkit.styles import BaseStyle, default_pygments_style, default_ui_style, merge_styles
 
-from ._text import styled_lines
+from ._text import checked_fragments, styled_lines
 from .rich_utils import (
+    _ansi_safe,
     _highlight_code,
     _is_rich_renderable,
     _markdown_to_ansi,
@@ -327,20 +328,24 @@ class Display:
 
     def welcome(self, content: Any) -> None:
         """
-        Output welcome message content.
-
-        Handles Rich renderables (Panel, Text, etc.) by converting to ANSI,
-        or plain text directly. Empty content ("" or None) prints nothing.
+        Output welcome message content: a Rich renderable, a str (its color
+        codes kept, made safe as Rich's output is), or formatted text.
+        Empty content ("" or None) prints nothing.
 
         Args:
-            content: The welcome content (Rich renderable or string).
+            content: The welcome content.
+
+        Raises:
+            ValueError: If content is none of them. Nothing is printed.
         """
         if content is None or content == "":
             return
         if _is_rich_renderable(content):
             self.rich(content)
+        elif isinstance(content, str):
+            self._output_ansi(_ansi_safe(content) + "\n")
         else:
-            self._output_ansi(str(content) + "\n")
+            self.formatted(checked_fragments(content, "a welcome_message callable must return"))
 
     def formatted(self, formatted_text: FormattedText) -> None:
         """

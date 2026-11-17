@@ -33,6 +33,21 @@ class TestAppInfo:
         with pytest.raises(dataclasses.FrozenInstanceError):
             AppInfo(name="App").name = "Other"  # type: ignore[misc]
 
+    @pytest.mark.parametrize("kwargs, message", [
+        ({"name": 5}, r"^AppInfo name must be a str, got 5$"),
+        ({"name": HTML("<b>App</b>")}, r"^AppInfo name must be a str, got HTML\("),
+        ({"name": "App", "version": 1.0}, r"^AppInfo version must be a str \(or None\), got 1\.0$"),
+        ({"name": "App", "welcome_message": 5},
+         r"^AppInfo welcome_message must be a str, a callable or None, got 5$"),
+        ({"name": "App", "welcome_message": HTML("<b>Hi</b>")},
+         r"^AppInfo welcome_message must be a str, a callable or None, got HTML\("),
+    ], ids=["name an int", "name HTML", "version a float", "message an int", "message HTML"])
+    def test_its_text_is_checked(self, kwargs, message):
+        """Anything else was shown as its repr: the banner showed
+        "HTML('<b>App</b>')"."""
+        with pytest.raises(ValueError, match=message):
+            AppInfo(**kwargs)
+
 
 class TestDefaults:
     """A session with no AppInfo."""
@@ -271,6 +286,22 @@ class TestBanner:
     def test_a_welcome_message_replaces_the_name_and_version(self, message):
         _, console = _banner(AppInfo(name="App", version="1.0", welcome_message=message))
         assert console == ["Hello there\n"]
+
+    @pytest.mark.parametrize("message, style", [
+        (lambda: HTML("<b>Hello</b> there"), "class:b"),
+        (lambda: [("bold", "Hello"), ("", " there")], "bold"),
+    ], ids=["HTML", "pairs"])
+    def test_a_welcome_message_can_return_formatted_text(self, message, style):
+        """It printed its repr."""
+        session = ThinkingPromptSession(app_info=AppInfo(name="App", welcome_message=message))
+        keep_console(session._display)
+        session._print_welcome()
+        assert echoed(session._display) == ["Hello there\n"]
+        assert (style, "Hello") in list(session._display.kept[0])
+
+    def test_a_welcome_message_returning_what_isnt_text_prints_nothing_and_is_logged(self, caplog):
+        assert _banner(AppInfo(name="App", welcome_message=lambda: 5)) == ([], [])
+        assert "welcome_message" in caplog.text
 
     def test_a_welcome_message_can_be_a_rich_renderable(self):
         pytest.importorskip("rich")

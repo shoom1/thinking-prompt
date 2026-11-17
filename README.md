@@ -931,9 +931,11 @@ app_info = AppInfo(
 session = ThinkingPromptSession(app_info=app_info)
 ```
 
-`welcome_message` can also be a callable returning a string or a Rich
-renderable. Leave `app_info` out for no banner. An empty message (`""`, or a
-callable returning `""` or `None`) prints nothing.
+`welcome_message` can also be a callable, called each time the banner
+prints, returning a string, a Rich renderable or formatted text (HTML,
+ANSI, FormattedText). Leave `app_info` out for no banner. An empty message
+(`""`, or a callable returning `""` or `None`) prints nothing. `name` and
+`version` are strs: anything else raises `ValueError`.
 
 ## Theming
 
@@ -1084,8 +1086,9 @@ removed:
 | A field's `options`: the list you passed | A tuple of the field's own (`list(field.options)` for a list) |
 | Options that aren't strs (`SelectField(..., options=[1, 2, 3])` returned the int), no options, an option listed twice, or a default that isn't an option (`values=` too) | Strs (`[str(n) for n in ...]`, and `int()` the value back), at least one, each once, and a default among them or `None`: the rest raise `ValueError` |
 | Options, or a checklist's default, as a set or a generator | A list or a tuple (`sorted(options)` for a set): the rest raise `ValueError` |
-| An option field without `options=` (`SelectField("k", "Level")` raised `ValueError`) | `options=` is required: leaving it out raises `TypeError` |
-| An `AppInfo` changed after it's made (`app_info.welcome_message = ...`) | `AppInfo` is frozen, as `ButtonConfig` and the fields are: make a new one, or pass a callable `welcome_message`, called each time the banner prints |
+| An option field without `options=` (`SelectField("k", "Level")` drew no options; `ChoiceField` raised `ValueError`) | `options=` is required: leaving it out raises `TypeError` |
+| An `AppInfo` changed after it's made (`app_info.welcome_message = ...`) | `AppInfo` is frozen, as `ButtonConfig` and the fields are: pass a callable `welcome_message`, called each time the banner prints (at start and at `clear()`) |
+| `AppInfo` text that isn't a str (`version=1.0`; `name=HTML(...)` showed its repr), or a `welcome_message` that's a Rich object or formatted text itself | Strs (`version="1.0"`), and a str or a callable for `welcome_message` (`lambda: Panel(...)`; it may return formatted text now): anything else raises `ValueError` |
 | A dialog's `fields` or `buttons` that aren't a list or tuple of fields or `ButtonConfig`s, or `values=` that isn't a mapping (`values=[("k", 1)]` was ignored) | Raise `TypeError` when the dialog is made, or when it's shown for one set after |
 | `session.layout` | `session.app.layout` |
 | `session.default_buffer` | `session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` (prompt_toolkit's, `from prompt_toolkit.enums import DEFAULT_BUFFER`) |

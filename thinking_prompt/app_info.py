@@ -9,12 +9,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .types import check_text
+
 
 @dataclass(frozen=True, kw_only=True)
 class AppInfo:
     """
     The banner printed when the session starts: the app's name and version,
     or your own welcome message. Without an AppInfo there is no banner.
+
+    ``name`` and ``version`` are strs. ``welcome_message`` is a str (its
+    color codes kept), or a callable, called each time the banner prints,
+    returning a str, a Rich renderable or formatted text (HTML, ANSI,
+    FormattedText); a result that's none of them prints nothing and is
+    logged. Anything else raises ValueError.
 
     Behavior (keys, the thinking header) is set on
     ThinkingPromptSession itself.
@@ -60,6 +68,14 @@ class AppInfo:
     name: str
     version: str | None = None
     welcome_message: str | Callable[[], Any] | None = None
+
+    def __post_init__(self) -> None:
+        # Checked here: anything else was shown as its repr.
+        check_text("AppInfo name", self.name)
+        check_text("AppInfo version", self.version, optional=True)
+        message = self.welcome_message
+        if not (message is None or isinstance(message, str) or callable(message)):
+            raise ValueError(f"AppInfo welcome_message must be a str, a callable or None, got {message!r}")
 
     def get_welcome_content(self) -> Any:
         """
