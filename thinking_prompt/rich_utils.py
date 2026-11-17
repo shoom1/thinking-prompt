@@ -9,9 +9,11 @@ the package works without them installed.
 from __future__ import annotations
 
 import re
+import unicodedata
 from functools import lru_cache
 from itertools import pairwise
 from typing import Any
+from urllib.parse import urlsplit
 
 from ._text import fixed_sequences
 
@@ -44,16 +46,39 @@ def _ansi_safe(text: str) -> str:
     return fixed_sequences(_OSC.sub("", text), colors_only=True).text
 
 
+# The zero-width non-joiner and joiner: invisible, but part of the text.
+_JOINERS = "\u200c\u200d"
+
+
 def _is_url(text: str, url: str) -> bool:
     """True if a link showing ``text`` shows its URL already ("x@y" shows
     "mailto:x@y", and an autolink markdown-it's decoding of the URL it
-    encoded): the URL isn't shown again."""
+    encoded): the URL isn't shown again.
+
+    Decoded text shows the URL only where the decoding hides nothing: not
+    a host (its punycode: a Cyrillic "а" looks like an "a"), an invisible
+    character (a right-to-left override turns "txt.exe" around), or a
+    space (an escaped one keeps the URL whole for the terminal). The
+    joiners are text, as Firefox's address bar takes them: they spell
+    Persian words and join emoji."""
+    if text in (url, url.split(":", 1)[-1]):
+        return True
     decoded = _decoded(url)
-    # Decoded, an escaped space would split the URL for the terminal: that
-    # text doesn't show the URL.
-    return text in (url, url.split(":", 1)[-1]) or (
-        text == decoded and not any(char.isspace() for char in decoded)
+    return (
+        text == decoded
+        and (host := _host(url)) is not None
+        and _host(decoded) == host
+        and not any(char.isspace() or (unicodedata.category(char) == "Cf" and char not in _JOINERS) for char in decoded)
     )
+
+
+def _host(url: str) -> str | None:
+    """``url``'s host as written, None for one urlsplit() can't read (an
+    unclosed "[")."""
+    try:
+        return urlsplit(url).netloc
+    except ValueError:
+        return None
 
 
 def _decoded(url: str) -> str:
@@ -338,7 +363,7 @@ def _get_markdown_cls() -> Any:
             return styled("link_url", [text(url)])
         if _is_url(shown, url):
             return styled("link_url", tokens)
-        if shown == _decoded(url):
+        if shown == _decoded(url) and any(char.isspace() for char in shown):
             # An autolink with an escaped space: the URL as written, once.
             return styled("link_url", [text(url)])
         return [*styled("link", tokens), text(" ("), *styled("link_url", [text(url)]), text(")")]

@@ -423,9 +423,12 @@ class TestLinks:
 
     @pytest.mark.parametrize("source, shown, gone", [
         ("<https://ja.wikipedia.org/wiki/日本>", "https://ja.wikipedia.org/wiki/日本", "%E6%97%A5"),
-        ("<https://münchen.de/straße>", "https://münchen.de/straße", "xn--"),
         ("<https://example.com/a%20b>", "https://example.com/a%20b", "a b"),
-    ], ids=["non-ASCII path", "non-ASCII host", "an escaped space"])
+        # The joiners spell Persian words and join emoji: part of the text,
+        # as Firefox's address bar keeps them (its bug 582186).
+        ("<https://fa.wikipedia.org/wiki/می%E2%80%8Cخواهم>", "https://fa.wikipedia.org/wiki/می\u200cخواهم", "%E2%80%8C"),
+        ("<https://example.com/👨%E2%80%8D👩>", "https://example.com/👨\u200d👩", "%E2%80%8D"),
+    ], ids=["non-ASCII path", "an escaped space", "a zero-width non-joiner", "a zero-width joiner"])
     def test_an_autolink_markdown_it_rewrites_shows_its_url_once(self, source, shown, gone):
         """markdown-it encodes the URL it links to and decodes the text it
         shows, so they differed and the URL showed twice: `…/日本
@@ -435,6 +438,37 @@ class TestLinks:
         printed = _shown(_terminal(lambda s: s.add_response(f"See {source} now.", markdown=True)))
         assert f"See {shown} now." in printed, printed
         assert gone not in printed
+
+    @pytest.mark.parametrize("source, url", [
+        ("[https://аpple.com/login](https://xn--pple-43d.com/login)", "https://xn--pple-43d.com/login"),
+        ("<https://münchen.de/straße>", "https://xn--mnchen-3ya.de/stra%C3%9Fe"),
+        ("<https://x.com/%E2%80%AEtxt.exe>", "https://x.com/%E2%80%AEtxt.exe"),
+        ("<https://x.com/a%E2%80%8Bb>", "https://x.com/a%E2%80%8Bb"),
+        ("<https://x.com/a%C2%ADb>", "https://x.com/a%C2%ADb"),
+    ], ids=["a Cyrillic а in the host", "a non-ASCII host", "a right-to-left override", "a zero-width space",
+            "a soft hyphen"])
+    def test_a_link_whose_decoded_url_hides_something_shows_the_url_after_it(self, source, url):
+        """Decoded, a host is no longer its punycode (a Cyrillic а looks
+        like an a), and an invisible character is invisible (a
+        right-to-left override turns "txt.exe" around): the URL as
+        written, after the text, was the one sign."""
+        pytest.importorskip("rich")
+        printed = _shown(_terminal(lambda s: s.add_response(f"See {source} now.", markdown=True)))
+        assert f"({url}) now." in printed, printed
+
+    def test_a_link_to_a_url_with_a_broken_host_shows_it(self):
+        """urlsplit() raises for an unclosed IPv6 host."""
+        from thinking_prompt.rich_utils import _is_url
+
+        assert not _is_url("http://[bad/日", "http://[bad/%E6%97%A5")
+
+    def test_a_rich_link_whose_decoded_url_hides_something_shows_the_url_after_it(self):
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        text = Text.from_markup("[link=https://xn--pple-43d.com/login]https://аpple.com/login[/link] now")
+        printed = _shown(_terminal(lambda s: s.add_rich(text)))
+        assert "(https://xn--pple-43d.com/login) now" in printed, printed
 
     @staticmethod
     def _plain(ansi: str) -> str:
