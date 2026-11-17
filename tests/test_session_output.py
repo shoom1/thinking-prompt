@@ -903,6 +903,79 @@ class TestMalformedColorCodes:
         assert "inside after" in fragment_list_to_text(fragments)
 
 
+def _printable(fragments: Any) -> None:
+    """Print ``fragments`` to a terminal: prompt_toolkit raises at a style
+    it can't use (the stuck "Press ENTER" screen, in the app)."""
+    from prompt_toolkit.output.color_depth import ColorDepth
+    from prompt_toolkit.renderer import print_formatted_text as print_to_output
+    from prompt_toolkit.styles import Style
+
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=24, columns=80), term="xterm-256color")
+    print_to_output(output, fragments, Style([]), color_depth=ColorDepth.DEPTH_24_BIT)
+
+
+def _streamed(chunks: Any) -> Any:
+    """What an "ansi" box's parse of ``chunks``, fed one after another, makes."""
+    from thinking_prompt._text import coalesce
+    from thinking_prompt.thinking_control import _AnsiStream
+
+    stream = _AnsiStream()
+    fragments: list[Any] = []
+    for chunk in chunks:
+        fragments += stream.feed(chunk)
+    return coalesce(fragments)
+
+
+class TestTheParsersStateFromChunkToChunk:
+    """Where prompt_toolkit's parser is when a text ends (outside zero-width
+    text, just after a run, inside one passed on open), carried to the
+    next: each of these missed, the parser met a bad code and raised."""
+
+    @pytest.mark.parametrize("text", [
+        # After a run, a \x01 is text; the \x01 after it starts a run.
+        "\x01a\x02\x01\x01b\x02\x01\x1b[\xb2m\x02",
+        # A color code ends "just after a run".
+        "\x01a\x02\x1b[31m\x01b\x02\x01\x1b[\xb2m\x02",
+    ], ids=["a \\x01 read as text, then a run", "a color code, then a run"])
+    def test_a_text_draws_whole_and_a_character_at_a_time(self, text):
+        from thinking_prompt._text import fixed_sequences
+
+        _printable(to_formatted_text(ANSI(fixed_sequences(text).text)))
+        assert _streamed(text) == _streamed([text])
+        _printable(_streamed(text))
+
+    @pytest.mark.parametrize("chunks", [
+        # Text that ends a chunk after a run leaves it "outside".
+        ["\x01a\x02x", "\x01\x02\x01\x1b[\xb2m\x02"],
+        # A run passed on open is still open at the next chunk's end.
+        ["\x01" + "x" * 5000, "yyy", "\x02\x01\x1b[\xb2m\x02 after"],
+    ], ids=["text after a run ends a chunk", "a long run open over three chunks"])
+    def test_chunks_draw_as_the_whole_text_does(self, chunks):
+        streamed = _streamed(chunks)
+        _printable(streamed)
+        assert streamed == _streamed(["".join(chunks)])
+
+    def test_every_short_text_draws_and_streams_as_it_does_whole(self):
+        """Every text of up to 6 pieces of those that move the parser's
+        state (19,530 texts), whole, split at each piece, and a character
+        at a time; a random fuzz rarely lines them up."""
+        import itertools
+
+        from thinking_prompt._text import fixed_sequences
+
+        pieces = ["\x01", "\x02", "x", "\x1b[31m", "\x1b[\xb2m"]
+        for length in range(1, 7):
+            for combo in itertools.product(pieces, repeat=length):
+                text = "".join(combo)
+                for colors_only in (False, True):
+                    _printable(to_formatted_text(ANSI(fixed_sequences(text, colors_only=colors_only).text)))
+                whole = _streamed([text])
+                _printable(whole)
+                cuts = list(itertools.accumulate(len(piece) for piece in combo))[:-1]
+                for chunks in [*([text[:cut], text[cut:]] for cut in cuts), list(text)]:
+                    assert _streamed(chunks) == whole, (text, chunks)
+
+
 # Control characters a terminal acts on: U+009D starts an OSC (this one
 # sets the window title), U+009B a CSI (this one clears the screen); BEL
 # rings, BS moves back, SO switches to the line-drawing set, CR to the

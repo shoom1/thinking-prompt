@@ -296,3 +296,52 @@ class TestTextOfEveryKindIsDrawn:
                 assert run.done() is False
 
             await run_with(session, lambda text: None, script)
+
+
+class TestEveryKindTheChecksTake:
+    """Kinds of text the checks take that nothing else drew or echoed."""
+
+    @pytest.mark.parametrize("message", [
+        (("class:prompt", "tuple> "),), lambda: 7, lambda: (("", "fn-tuple> "),),
+    ], ids=["tuple of pairs", "callable returning an int", "callable returning a tuple"])
+    async def test_a_line_is_echoed_under_any_prompt_the_session_draws(self, message):
+        """The echo reads the prompt as it's drawn: one prompt_toolkit can't
+        read raised in Enter's handler, stopping the app."""
+        import asyncio
+
+        from tests.test_end_to_end import ENTER, piped_session, run_with, wait_until
+
+        got: list[str] = []
+        with piped_session(rows=12, message=message) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("hi" + ENTER)
+                await wait_until(lambda: got == ["hi"] or run.done())
+                assert not run.done(), run.exception()
+                echoes = ["".join(f[1] for f in e.fragments or []) for e in session._display.transcript.iter_entries()]
+                assert any(echo.endswith("hi\n") for echo in echoes), echoes
+
+            await run_with(session, got.append, script)
+
+    async def test_a_callable_status_returning_a_tuple_of_pairs_is_drawn(self):
+        import asyncio
+
+        from tests.test_end_to_end import piped_session, run_with, screen_lines, wait_until
+
+        with piped_session(rows=12) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                session.status_text = lambda: (("", "tuple status"),)
+                await wait_until(lambda: any("tuple status" in line for line in screen_lines(session)))
+
+            await run_with(session, lambda text: None, script)
+
+    def test_formatted_text_with_a_mouse_handler_is_taken(self):
+        from thinking_prompt import ThinkingPromptSession
+
+        session = ThinkingPromptSession()
+        session._display._print_to_console = lambda content: None  # type: ignore[method-assign]
+        clickable = [("", "click me", lambda event: None)]
+        session.add_response(clickable)
+        session.add_error(clickable)
+        session.status_text = clickable
