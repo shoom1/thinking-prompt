@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from functools import lru_cache
-from itertools import pairwise
+from itertools import groupby, pairwise
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -112,9 +112,16 @@ def _with_urls(text: Any, console: Any) -> Any:
     """``text`` (a Text) with each link's URL after it, in brackets (a link
     with no text shows its URL, one whose text is its URL nothing more),
     the link's text in markdown.link, the URL in markdown.link_url."""
+    from rich.text import Span
+
     def url_of(style: Any) -> str | None:
         return console.get_style(style, default="none").link if style else None
 
+    original = text
+    text = text.copy()
+    # A span past the text's end (one built by hand) ends with it, as Rich
+    # draws it.
+    text.spans = [Span(span.start, min(span.end, len(text)), span.style) for span in text.spans]
     spans: list[tuple[int, int, str | None]] = [(0, len(text), url_of(text.style))]
     spans += [(span.start, span.end, url_of(span.style)) for span in text.spans]
     # The URL each character links to: the last span's that sets one, as
@@ -134,21 +141,23 @@ def _with_urls(text: Any, console: Any) -> Any:
             last[url] = [start, end, url]
             links.append(last[url])
     if not links:
-        return text
-    text = text.copy()
+        return original
     plain = text.plain
     # The URLs to show after the character at each offset, and whether in
     # brackets: after the link's own text (what no link inside it took),
     # its last character that isn't blank.
     added: dict[int, list[tuple[str, bool]]] = {}
     for start, end, url in links:
-        own = [i for i in range(start, min(end, len(owner))) if owner[i] == url]
+        own = [i for i in range(start, end) if owner[i] == url]
         if not own:
             continue
         shown = "".join(plain[i] for i in own).strip()
         is_url = _is_url(shown, url)
-        for i in own:
-            text.stylize("markdown.link_url" if is_url else "markdown.link", i, i + 1)
+        # Styled a run of its own text at a time: a character at a time,
+        # Rich writes each in a code of its own.
+        for _, run in groupby(enumerate(own), key=lambda pair: pair[1] - pair[0]):
+            indices = [i for _, i in run]
+            text.stylize("markdown.link_url" if is_url else "markdown.link", indices[0], indices[-1] + 1)
         if not is_url:
             after = max((i for i in own if not plain[i].isspace()), default=own[-1]) + 1
             added.setdefault(after, []).append((url, bool(shown)))

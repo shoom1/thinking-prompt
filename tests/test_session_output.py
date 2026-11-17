@@ -543,6 +543,28 @@ class TestLinks:
         # for two links side by side).
         assert self._plain(_renderable_to_ansi(text, width=80)).strip() == "ab (https://a.example)cdef (https://b.example)"
 
+    def test_a_styled_link_is_written_in_one_piece(self):
+        """Its text was styled a character at a time: Rich wrote each in a
+        code of its own, 4 to 10 times the text a box or the transcript
+        holds."""
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        raw = _renderable_to_ansi(Text.from_markup("See [bold link=https://a.example]the guide[/bold link] first."), width=80)
+        assert "the guide" in raw
+
+    def test_a_link_span_past_the_texts_end_is_shown_as_rich_shows_it(self):
+        """A Text built with such a span raised IndexError; Rich prints it."""
+        pytest.importorskip("rich")
+        from rich.text import Span, Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        text = Text("abc def", spans=[Span(0, 10, "link https://a.example")])
+        assert self._plain(_renderable_to_ansi(text, width=80)).strip() == "abc def (https://a.example)"
+
     def test_a_text_links_url_comes_before_the_blank_its_text_ends_with(self):
         """It came after: "foo  (URL)bar"."""
         pytest.importorskip("rich")
