@@ -102,8 +102,9 @@ jobs:
       - name: Install package with the lowest supported dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]" "prompt_toolkit==3.0.36" "rich==13.7.0" "pygments==2.15.0"
-          python -c "import importlib.metadata as m; print({d: m.version(d) for d in ('prompt_toolkit', 'rich', 'pygments')})"
+          # markdown-it-py: Rich 13.7.0's lowest, which the package reaches into.
+          pip install -e ".[dev]" "prompt_toolkit==3.0.36" "rich==13.7.0" "pygments==2.15.0" "markdown-it-py==2.2.0"
+          python -c "import importlib.metadata as m; print({d: m.version(d) for d in ('prompt_toolkit', 'rich', 'pygments', 'markdown-it-py')})"
 
       - name: Run pytest
         run: pytest -v

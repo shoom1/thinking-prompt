@@ -40,13 +40,13 @@ dependencies = [
 dev = [
     # The lowest the suite runs clean on (pytest 7.0 and pytest-asyncio 0.21
     # gave 6 errors), and the lowest whose checks pass (mypy 1.15 and ruff
-    # 0.12 report errors).
+    # 0.12 report errors, and mypy with types-Pygments below 2.12).
     "pytest>=8.2",
     "pytest-asyncio>=1.1",
     "pytest-cov>=4.0",
     "mypy>=1.16",
     "ruff>=0.13",
-    "types-Pygments",
+    "types-Pygments>=2.12",
 ]
 rich = ["rich>=13.7.0,<16"]
 pygments = ["pygments>=2.15.0"]
