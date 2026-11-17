@@ -2081,7 +2081,7 @@ class ThinkingPromptSession:
     async def yes_no_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         yes_text: str = "Yes",
         no_text: str = "No",
         *,
@@ -2125,7 +2125,7 @@ class ThinkingPromptSession:
     async def message_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         ok_text: str = "OK",
         *,
         placement: Placement | None = None,
@@ -2163,7 +2163,7 @@ class ThinkingPromptSession:
     async def button_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         options: Sequence[str],
         *,
         placement: Placement | None = None,
@@ -2211,7 +2211,7 @@ class ThinkingPromptSession:
     async def choice_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         options: Sequence[str],
         default: str | None = None,
         *,
@@ -2262,7 +2262,7 @@ class ThinkingPromptSession:
     async def checklist_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         options: Sequence[str],
         default: Sequence[str] = (),
         *,
