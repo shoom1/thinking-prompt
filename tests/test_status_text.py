@@ -345,3 +345,53 @@ class TestEveryKindTheChecksTake:
         session.add_response(clickable)
         session.add_error(clickable)
         session.status_text = clickable
+
+
+class TestACallableThatNeverReturnsText:
+    """A callable whose result is always callable (a Mock, one returning
+    itself) hung the app at its first draw: the callables were called in
+    a loop with no end, and no key got through."""
+
+    @staticmethod
+    def _returns_itself() -> Any:
+        def again() -> Any:
+            return again
+
+        return again
+
+    def test_drawn_text_refuses_it(self):
+        import threading
+        from unittest.mock import Mock
+
+        from thinking_prompt._text import drawn_text
+
+        for value in (self._returns_itself(), Mock()):
+            outcome: list[object] = []
+
+            def draw(value: Any = value) -> None:
+                try:
+                    drawn_text(value, "a callable status_text must return")
+                except ValueError as exc:
+                    outcome.append(exc)
+
+            thread = threading.Thread(target=draw, daemon=True)
+            thread.start()
+            thread.join(5)
+            assert not thread.is_alive(), "still calling"
+            assert len(outcome) == 1 and "must return" in str(outcome[0])
+
+    async def test_the_status_is_drawn_empty_and_logged(self, caplog):
+        import asyncio
+
+        from tests.test_end_to_end import piped_session, run_with, screen_lines, wait_until
+
+        with piped_session(rows=12) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                session.status_text = "before"
+                await wait_until(lambda: any("before" in line for line in screen_lines(session)))
+                session.status_text = self._returns_itself()
+                await wait_until(lambda: not any("before" in line for line in screen_lines(session)))
+                assert "status_text" in caplog.text
+
+            await asyncio.wait_for(run_with(session, lambda text: None, script), 10)

@@ -97,14 +97,24 @@ def checked_fragments(content: object, takes: str) -> FormattedText:
     raise ValueError(f"{takes} {FORMATTED_TEXT}; got {content!r}")
 
 
+# How deep callables returning callables are called for their text.
+_CALLABLES_DEEP = 100
+
+
 def drawn_text(result: object, takes: str) -> AnyFormattedText:
     """What a callable returned (a status, a prompt, a dialog body), as text
     to draw: a str or None as it is; anything else read as prompt_toolkit
     reads formatted text, a callable it returns called in turn
     (merge_formatted_text() returns one), and checked. ValueError, led by
     ``takes``, when it isn't text; whatever the callables raise, raised."""
-    while callable(result):
+    for _ in range(_CALLABLES_DEEP):
+        if not callable(result):
+            break
         result = result()
+    if callable(result):
+        # One that always returns one (a Mock, one returning itself) would
+        # be called forever.
+        raise ValueError(f"{takes} {FORMATTED_TEXT}; got callables over {_CALLABLES_DEEP} deep")
     if result is None or isinstance(result, str):
         return result
     if isinstance(result, tuple):
