@@ -15,7 +15,7 @@ import os
 import select
 import sys
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Container, Coroutine, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import (
     TYPE_CHECKING,
@@ -147,13 +147,30 @@ def _console_keys_waiting(handle: Any) -> bool:
     count = DWORD(0)
     if not kernel32.PeekConsoleInputW(handle, records, _PEEKED_RECORDS, byref(count)):
         return True  # not a console's: a pipe input's event
-    return _key_pressed(records[: count.value])
+    return _key_pressed(records[: count.value], _win32_keycodes())
 
 
-def _key_pressed(records: Iterable[Any]) -> bool:
-    """Whether console input ``records`` hold a key press, the one kind of
-    record prompt_toolkit reads as a key."""
-    return any(record.EventType == _KEY_EVENT and record.Event.KeyEvent.KeyDown for record in records)
+def _win32_keycodes() -> Container[int]:
+    """The virtual key codes prompt_toolkit reads as keys of their own (an
+    arrow, F1) when the key has no character."""
+    if sys.platform == "win32":
+        from prompt_toolkit.input.win32 import ConsoleInputReader
+
+        return ConsoleInputReader.keycodes
+    return ()
+
+
+def _key_pressed(records: Iterable[Any], keycodes: Container[int]) -> bool:
+    """Whether console input ``records`` hold a key press prompt_toolkit
+    reads as a key: one with a character, or a key in ``keycodes``. A
+    key's release, a modifier pressed alone (Alt, from Alt+Tab) or focus
+    moving is none."""
+    return any(
+        record.EventType == _KEY_EVENT
+        and record.Event.KeyEvent.KeyDown
+        and (record.Event.KeyEvent.uChar.UnicodeChar != "\x00" or record.Event.KeyEvent.VirtualKeyCode in keycodes)
+        for record in records
+    )
 
 
 def _note(content: object, takes: str) -> str | FormattedText:

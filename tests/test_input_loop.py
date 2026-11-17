@@ -1596,46 +1596,58 @@ class TestQueue:
         assert ran == []
 
 
-def _record(kind: int, down: bool = False):
-    """A Windows console input record: a key (1) pressed or released, or
-    another kind (16, focus; 4, the window's size)."""
+# Windows virtual key codes: Enter, Shift, the left arrow.
+_VK_RETURN, _VK_SHIFT, _VK_LEFT = 0x0D, 0x10, 0x25
+# Keys prompt_toolkit names by their code (its ConsoleInputReader.keycodes).
+_KEYCODES = {_VK_LEFT: "left"}
+
+
+def _record(kind: int, down: bool = False, char: str = "\x00", vk: int = _VK_RETURN):
+    """A Windows console input record: a key (1) pressed or released, with
+    its character and virtual key code, or another kind (16, focus; 4, the
+    window's size)."""
     from prompt_toolkit.win32_types import INPUT_RECORD
 
     record = INPUT_RECORD()
     record.EventType = kind
     if kind == 1:
         record.Event.KeyEvent.KeyDown = down
-        record.Event.KeyEvent.VirtualKeyCode = 0x0D
+        record.Event.KeyEvent.VirtualKeyCode = vk
+        record.Event.KeyEvent.uChar.UnicodeChar = char
     return record
 
 
 class TestKeysWaitingOnWindows:
     """A console's input handle is signaled by any record waiting: a key's
     release (the Enter that started the app leaves one), a focus or a
-    window-size event too. prompt_toolkit reads only key presses, so the
-    typeahead window stayed open until the first key after the UI showed."""
+    window-size event, a modifier pressed alone (Alt, from Alt+Tab). prompt_toolkit
+    reads none of them as a key, so the typeahead window stayed open until
+    the first key after the UI showed."""
 
     @pytest.mark.parametrize("records, waiting", [
         ([], False),
-        ([(1, False)], False),
+        ([(1, False, "\r")], False),
         ([(16,), (4,)], False),
-        ([(1, False), (1, True)], True),
-    ], ids=["none", "a key's release", "focus and size", "a release, then a press"])
-    def test_only_a_key_press_is_a_key(self, records, waiting):
+        ([(1, True, "\x00", _VK_SHIFT)], False),
+        ([(1, False, "\r"), (1, True, "a", 0x41)], True),
+        ([(1, True, "\x00", _VK_LEFT)], True),
+    ], ids=["none", "a key's release", "focus and size", "shift alone", "a release, then a press", "an arrow"])
+    def test_only_a_key_press_prompt_toolkit_reads_is_a_key(self, records, waiting):
         from thinking_prompt.session import _key_pressed
 
-        assert _key_pressed([_record(*record) for record in records]) is waiting
+        assert _key_pressed([_record(*record) for record in records], _KEYCODES) is waiting
 
     @pytest.mark.parametrize("signaled, peeked, waiting", [
         (False, [], False),
-        (True, [(1, False)], False),
-        (True, [(1, False), (1, True)], True),
+        (True, [(1, False, "\r")], False),
+        (True, [(1, False, "\r"), (1, True, "a", 0x41)], True),
         (True, None, True),
     ], ids=["nothing waits", "a key's release", "a key press", "not a console (a pipe input's event)"])
     def test_the_console_is_peeked(self, monkeypatch, signaled, peeked, waiting):
         import ctypes
         from types import SimpleNamespace
 
+        from thinking_prompt import session as session_module
         from thinking_prompt.session import _console_keys_waiting
 
         def peek(handle, records, length, count):
@@ -1650,6 +1662,7 @@ class TestKeysWaitingOnWindows:
             WaitForSingleObject=lambda handle, timeout: 0 if signaled else 0x102, PeekConsoleInputW=peek
         )
         monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
+        monkeypatch.setattr(session_module, "_win32_keycodes", lambda: _KEYCODES)
         assert _console_keys_waiting(5) is waiting
 
 
