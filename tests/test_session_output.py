@@ -876,12 +876,16 @@ class TestMalformedColorCodes:
         raw = _terminal(print_and_repaint, app_info=AppInfo(name="App", welcome_message=f"before {code}inside\x1b[0m after"))
         assert _shown(raw).count("after") == 2
 
-    def test_a_welcome_messages_escapes_other_than_colors_are_dropped(self):
+    def test_a_welcome_message_keeps_its_own_escapes_as_an_ansi_box_does(self):
+        """Its zero-width text (a hyperlink the app wrote) and a cursor move
+        are the app's own, as 0.4.1 printed them; only what the parser
+        can't read is made safe."""
         from thinking_prompt import AppInfo
 
-        raw = _terminal(lambda s: s._print_welcome(), app_info=AppInfo(name="App", welcome_message=f"Hi {_INJECTED} \x1b[31mred\x1b[0m"))
-        assert "\x1b]0;" not in raw and "\x01" not in raw
-        assert "\x1b[31m" in raw or "\x1b[0;31m" in raw
+        link = "\x01\x1b]8;;https://docs.example\x1b\\\x02Docs\x01\x1b]8;;\x1b\\\x02"
+        raw = _terminal(lambda s: s._print_welcome(), app_info=AppInfo(name="App", welcome_message=f"{link} A\x1b[5CB"))
+        assert "\x1b]8;;https://docs.example" in raw
+        assert "A     B" in _shown(raw)
 
     @pytest.mark.parametrize("path", ["markdown", "rich", "code"])
     def test_a_cursor_move_isnt_spaces(self, path: str):

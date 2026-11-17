@@ -291,7 +291,9 @@ class TestBanner:
         (banner,) = console
         assert "App v1.0" in banner
 
-    @pytest.mark.parametrize("message", ["", lambda: "", lambda: None])
+    @pytest.mark.parametrize("message", [
+        "", lambda: "", lambda: None, lambda: HTML(""), lambda: [], lambda: [("bold", "")],
+    ], ids=["str", "callable str", "callable None", "HTML", "no pairs", "an empty pair"])
     def test_an_empty_welcome_message_prints_nothing(self, message):
         assert _banner(AppInfo(name="t", welcome_message=message)) == ([], [])
 

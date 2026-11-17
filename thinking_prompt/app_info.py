@@ -19,7 +19,7 @@ class AppInfo:
     or your own welcome message. Without an AppInfo there is no banner.
 
     ``name`` and ``version`` are strs. ``welcome_message`` is a str (its
-    color codes kept), or a callable, called each time the banner prints,
+    escapes kept, as an "ansi" box keeps them), or a callable, called each time the banner prints,
     returning a str, a Rich renderable or formatted text (HTML, ANSI,
     FormattedText); a result that's none of them prints nothing and is
     logged. Anything else raises ValueError.
