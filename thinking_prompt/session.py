@@ -312,13 +312,14 @@ class ThinkingPromptSession:
                 the line in the prompt and says the session is busy;
                 "queue" takes the line, shows it under the prompt, and
                 prompt_async() returns it next. Up on an empty prompt
-                takes the newest queued line back to edit.
+                takes the newest queued line back to edit. Lines typed
+                before the app was up (typeahead) are kept in either mode.
 
         Raises:
             TypeError: If spinner isn't a Spinner or None, app_info an
                 AppInfo or None, history a prompt_toolkit History or None,
-                completer a prompt_toolkit Completer or None, or theme a
-                str or a ThinkingPromptStyles.
+                completer a prompt_toolkit Completer or None, or theme
+                None, a str or a ThinkingPromptStyles.
             ValueError: If an option is out of range or of the wrong kind:
                 thinking_max_lines isn't an int of at least 0,
                 transcript_limit one of at least 0 (or None), or
@@ -1140,10 +1141,11 @@ class ThinkingPromptSession:
 
     @property
     def has_queued_input(self) -> bool:
-        """True while a line typed while busy (input_while_busy="queue")
-        waits: prompt_async() returns it next, without waiting. Always
-        False with "refuse". A loop takes them all with
-        ``while session.has_queued_input: ... await session.prompt_async()``."""
+        """True while a line typed while busy (input_while_busy="queue"),
+        or typed before the app was up (typeahead, in either mode), waits:
+        prompt_async() returns it next, without waiting. A loop takes them
+        all with ``while session.has_queued_input: ... await
+        session.prompt_async()``."""
         return bool(self._queued)
 
     @asynccontextmanager
@@ -1641,8 +1643,9 @@ class ThinkingPromptSession:
         Call it inside ``async with session:`` (a handler of run_async() is
         inside too, e.g. to ask a follow-up). The app runs for the whole
         block; this only waits for the next line it accepts. Lines queued
-        while busy (input_while_busy="queue") come first, oldest first, each
-        echoed as it's returned.
+        while busy (input_while_busy="queue"), and lines typed before the
+        app was up (typeahead, in either mode), come first, oldest first,
+        each echoed as it's returned.
 
         Returns:
             The input line.
@@ -2140,8 +2143,9 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``title`` or a button's text isn't a str, or
-                ``text`` isn't text.
+            ValueError: If ``title`` or a button's text isn't a str,
+                ``text`` isn't text, ``placement`` isn't "box", "inline" or
+                None, or ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             if await session.yes_no_dialog("Confirm", "Delete this file?"):
@@ -2179,8 +2183,9 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``title`` or ``ok_text`` isn't a str, or ``text``
-                isn't text.
+            ValueError: If ``title`` or ``ok_text`` isn't a str, ``text``
+                isn't text, ``placement`` isn't "box", "inline" or None, or
+                ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             await session.message_dialog("Info", "Operation completed.")
@@ -2220,9 +2225,10 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``options`` is empty, isn't a sequence of str,
-                or lists an option twice, or ``title`` isn't a str or
-                ``text`` isn't text.
+            ValueError: If ``options`` is empty, isn't a list or tuple of
+                strs, or lists an option twice, ``title`` isn't a str,
+                ``text`` isn't text, ``placement`` isn't "box", "inline" or
+                None, or ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             action = await session.button_dialog(
@@ -2272,9 +2278,11 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``options`` is empty, isn't a sequence of str,
-                or lists an option twice, ``default`` isn't one of them,
-                ``title`` isn't a str or ``text`` isn't text.
+            ValueError: If ``options`` is empty, isn't a list or tuple of
+                strs, or lists an option twice, ``default`` isn't one of
+                them, ``title`` isn't a str, ``text`` isn't text,
+                ``placement`` isn't "box", "inline" or None, or
+                ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             theme = await session.choice_dialog(
@@ -2321,10 +2329,11 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``options`` is empty, isn't a sequence of str,
-                or lists an option twice, ``default`` isn't a sequence of
-                them (a str or None), ``title`` isn't a str or ``text``
-                isn't text.
+            ValueError: If ``options`` is empty, isn't a list or tuple of
+                strs, or lists an option twice, ``default`` isn't a list or
+                tuple of them (a str or None), ``title`` isn't a str,
+                ``text`` isn't text, ``placement`` isn't "box", "inline" or
+                None, or ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             tools = await session.checklist_dialog(
@@ -2383,6 +2392,8 @@ class ThinkingPromptSession:
             ))
 
         Example (subclass):
+            from prompt_toolkit.widgets import Label
+
             from thinking_prompt import ButtonConfig, Dialog
 
             class MyDialog(Dialog):

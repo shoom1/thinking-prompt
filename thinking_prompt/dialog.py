@@ -20,7 +20,7 @@ Example usage:
         [ButtonConfig("OK", result=True), ButtonConfig("Cancel", result=False)],
     ))
 
-    # A custom dialog via subclass
+    # A custom dialog via subclass (from prompt_toolkit.widgets import Label)
     class MyDialog(Dialog):
         title = "My Dialog"
 
@@ -95,13 +95,23 @@ class ButtonConfig:
         text: Button label text.
         result: Value the dialog returns when this button is clicked.
         focused: If True, this button gets initial focus (the first one wins).
-        style: Optional extra style for the button.
+        style: A prompt_toolkit style string for the button
+            ("bg:ansired fg:ansiwhite bold"; not Rich's "bright_red"). In a
+            box it colors the button focused or not, and focus swaps its
+            colors (reverse video): give it both colors. Inline, it colors
+            the action's row. ("dim" needs prompt_toolkit 3.0.52 or later.)
         handler: Optional function run on click instead of returning
             ``result``. It decides what happens: call ``set_result(...)`` or
             ``cancel()`` on the dialog to close it, or return without closing
             (e.g. while input fails validation).
 
     ``text`` can be passed by position; the rest by name.
+
+    Raises:
+        ValueError: If text or style isn't a str, style is one
+            prompt_toolkit can't use, focused isn't True or False, or both a
+            result and a handler are given.
+        TypeError: If handler isn't a function, or is an async one.
     """
     text: str
     _: KW_ONLY
