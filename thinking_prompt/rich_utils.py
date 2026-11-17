@@ -90,33 +90,48 @@ def _with_urls(text: Any, console: Any) -> Any:
     def url_of(style: Any) -> str | None:
         return console.get_style(style, default="none").link if style else None
 
-    links: list[list[Any]] = []  # [start, end, URL], a link's pieces joined
     spans: list[tuple[int, int, str | None]] = [(0, len(text), url_of(text.style))]
     spans += [(span.start, span.end, url_of(span.style)) for span in text.spans]
+    # The URL each character links to: the last span's that sets one, as
+    # Rich combines them (a link inside a link has the inner one's).
+    owner: list[str | None] = [None] * len(text)
+    for start, end, url in spans:
+        if url:
+            owner[start:end] = [url] * len(owner[start:end])
+    links: list[list[Any]] = []  # [start, end, URL], a link's spans joined
+    last: dict[str, list[Any]] = {}
     for start, end, url in sorted(spans, key=lambda span: span[0]):
         if not url:
             continue
-        if links and links[-1][2] == url and start <= links[-1][1]:
-            links[-1][1] = max(links[-1][1], end)
+        if url in last and start <= last[url][1]:
+            last[url][1] = max(last[url][1], end)
         else:
-            links.append([start, end, url])
+            last[url] = [start, end, url]
+            links.append(last[url])
     if not links:
         return text
     text = text.copy()
     plain = text.plain
-    # Each link's URL to show after its text, and whether in brackets.
-    added: list[tuple[str, bool] | None] = []
+    # The URLs to show after the character at each offset, and whether in
+    # brackets: after the link's own text (what no link inside it took),
+    # its last character that isn't blank.
+    added: dict[int, list[tuple[str, bool]]] = {}
     for start, end, url in links:
-        shown = plain[start:end].strip()
+        own = [i for i in range(start, min(end, len(owner))) if owner[i] == url]
+        if not own:
+            continue
+        shown = "".join(plain[i] for i in own).strip()
         is_url = _is_url(shown, url)
-        text.stylize("markdown.link_url" if is_url else "markdown.link", start, end)
-        added.append(None if is_url else (url, bool(shown)))
-    pieces = text.divide(link[1] for link in links)
+        for i in own:
+            text.stylize("markdown.link_url" if is_url else "markdown.link", i, i + 1)
+        if not is_url:
+            after = max((i for i in own if not plain[i].isspace()), default=own[-1]) + 1
+            added.setdefault(after, []).append((url, bool(shown)))
+    offsets = sorted(added)
     with_urls = text.blank_copy()
-    for piece, after in zip(pieces, [*added, None], strict=True):
+    for piece, offset in zip(text.divide(offsets), [*offsets, None], strict=True):
         with_urls.append_text(piece)
-        if after is not None:
-            url, bracketed = after
+        for url, bracketed in added.get(offset, []) if offset is not None else []:
             with_urls.append(" (" if bracketed else "")
             with_urls.append(url, style="markdown.link_url")
             with_urls.append(")" if bracketed else "")

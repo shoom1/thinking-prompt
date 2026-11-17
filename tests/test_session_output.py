@@ -474,6 +474,51 @@ class TestLinks:
         )
         assert self._plain(_renderable_to_ansi(text, width=60)).strip() == "the docs (https://example.com) end"
 
+    @pytest.mark.parametrize("make, shown", [
+        (lambda Text: Text.from_markup(
+            "[link=https://a.example]one [link=https://b.example]two[/link] three[/link] end"),
+         "one two (https://b.example) three (https://a.example) end"),
+        # A link inside a link that ends with it: the outer URL after its
+        # own text, not the inner link's.
+        (lambda Text: Text.from_markup("[link=https://a.example]Read the [link=https://b.example]guide[/link][/link]"),
+         "Read the (https://a.example) guide (https://b.example)"),
+        # Two links over the same text: the later one's (Rich applies it).
+        (lambda Text: Text.from_markup("[link=https://a.example][link=https://b.example]x[/link][/link] end"),
+         "x (https://b.example) end"),
+    ], ids=["inside", "inside, ending with it", "over it"])
+    def test_a_text_link_inside_another_shows_each_url_once(self, make, shown):
+        """The links' spans were taken in order of their starts, and their
+        ends ran backwards: "three" printed twice, the URLs out of place."""
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        assert self._plain(_renderable_to_ansi(make(Text), width=80)).strip() == shown
+
+    def test_text_links_that_overlap_each_show_their_url_after_their_own_text(self):
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        text = Text("abcdef")
+        text.stylize("link https://a.example", 0, 4)
+        text.stylize("link https://b.example", 2, 6)
+        # No space between them in the text, none after the first URL (as
+        # for two links side by side).
+        assert self._plain(_renderable_to_ansi(text, width=80)).strip() == "ab (https://a.example)cdef (https://b.example)"
+
+    def test_a_text_links_url_comes_before_the_blank_its_text_ends_with(self):
+        """It came after: "foo  (URL)bar"."""
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        text = Text.from_markup("[link=https://a.example]foo [/link]bar")
+        assert self._plain(_renderable_to_ansi(text, width=80)).strip() == "foo (https://a.example) bar"
+
     def test_a_text_link_with_blank_text_shows_its_url_alone(self):
         pytest.importorskip("rich")
         from thinking_prompt.rich_utils import _renderable_to_ansi
