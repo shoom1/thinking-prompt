@@ -218,9 +218,10 @@ class _Button(Button):
         colors swapped, so a style that's reversed already turns it off."""
         if not get_app().layout.has_focus(self):
             return ""
-        words = self._style.split()
-        reversed_ = "reverse" in words and "noreverse" not in words[words.index("reverse"):]
-        return " noreverse" if reversed_ else " reverse"
+        # The last of "reverse" and "noreverse" decides, as prompt_toolkit
+        # reads a style.
+        flips = [word for word in self._style.split() if word in ("reverse", "noreverse")]
+        return " noreverse" if flips[-1:] == ["reverse"] else " reverse"
 
     def fit(self, columns: int) -> None:
         """Draw it at most ``columns`` wide (12 at least)."""
