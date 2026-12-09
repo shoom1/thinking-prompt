@@ -20,7 +20,7 @@ Example usage:
         [ButtonConfig("OK", result=True), ButtonConfig("Cancel", result=False)],
     ))
 
-    # A custom dialog via subclass
+    # A custom dialog via subclass (from prompt_toolkit.widgets import Label)
     class MyDialog(Dialog):
         title = "My Dialog"
 
@@ -49,6 +49,7 @@ from typing import (
 from prompt_toolkit.application.current import get_app
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import AnyFormattedText, FormattedText
+from prompt_toolkit.formatted_text.base import OneStyleAndTextTuple
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from prompt_toolkit.layout import AnyContainer, Container, Float, HSplit, Window, to_container
 from prompt_toolkit.layout.containers import is_container
@@ -94,20 +95,30 @@ class ButtonConfig:
         text: Button label text.
         result: Value the dialog returns when this button is clicked.
         focused: If True, this button gets initial focus (the first one wins).
-        style: Optional extra style for the button.
+        style: A prompt_toolkit style string for the button
+            ("bg:ansired fg:ansiwhite bold"; not Rich's "bright_red"). In a
+            box it colors the button focused or not, and focus swaps its
+            colors (reverse video): give it both colors. Inline, it colors
+            the action's row. ("dim" needs prompt_toolkit 3.0.52 or later.)
         handler: Optional function run on click instead of returning
             ``result``. It decides what happens: call ``set_result(...)`` or
             ``cancel()`` on the dialog to close it, or return without closing
             (e.g. while input fails validation).
 
     ``text`` can be passed by position; the rest by name.
+
+    Raises:
+        ValueError: If text or style isn't a str, style is one
+            prompt_toolkit can't use, focused isn't True or False, or both a
+            result and a handler are given.
+        TypeError: If handler isn't a function, or is an async one.
     """
     text: str
     _: KW_ONLY
     result: Any = None
     focused: bool = False
     style: str = ""
-    handler: Callable[[], None] | None = None
+    handler: Callable[[], object] | None = None
 
     def __post_init__(self) -> None:
         for name in ("text", "style"):
@@ -244,7 +255,7 @@ class Dialog:
     """
 
     title: str = ""
-    body: AnyFormattedText | AnyContainer = ""
+    body: AnyFormattedText | Sequence[OneStyleAndTextTuple] | AnyContainer = ""
     buttons: Sequence[ButtonConfig] = ()
     # Form fields, under the body (see thinking_prompt.fields).
     fields: Sequence[Field] = ()
@@ -262,7 +273,7 @@ class Dialog:
     def __init__(
         self,
         title: str | _NotPassed = _NOT_PASSED,
-        body: AnyFormattedText | AnyContainer | _NotPassed = _NOT_PASSED,
+        body: AnyFormattedText | Sequence[OneStyleAndTextTuple] | AnyContainer | _NotPassed = _NOT_PASSED,
         buttons: Sequence[ButtonConfig] | _NotPassed = _NOT_PASSED,
         *,
         escape_result: Any = _NOT_PASSED,
@@ -410,7 +421,7 @@ class Dialog:
         open: each dropdown's menu."""
         return self._form.floats()
 
-    def get_buttons(self) -> list[ButtonConfig]:
+    def get_buttons(self) -> Sequence[ButtonConfig]:
         """
         Return the dialog's buttons.
 
@@ -460,7 +471,7 @@ class Dialog:
         if isinstance(configs, str) or not isinstance(configs, Sequence):
             raise TypeError(f"get_buttons() must return a sequence of ButtonConfig, got {configs!r}")
         _check_button_items(configs, "get_buttons() must return")
-        return configs
+        return list(configs)
 
     def _accept_choice(self) -> None:
         """Enter on a lone choice list, after it picks: click the first
@@ -518,7 +529,7 @@ class Dialog:
 
 def _yes_no_dialog(
     title: str,
-    text: str,
+    text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
     yes_text: str = "Yes",
     no_text: str = "No",
     placement: Placement = "box",
@@ -537,7 +548,7 @@ def _yes_no_dialog(
 
 def _message_dialog(
     title: str,
-    text: str,
+    text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
     ok_text: str = "OK",
     placement: Placement = "box",
     max_height: int | None = None,
@@ -548,7 +559,7 @@ def _message_dialog(
 
 def _button_dialog(
     title: str,
-    text: str,
+    text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
     options: Sequence[str],
     placement: Placement = "box",
     max_height: int | None = None,
@@ -566,7 +577,7 @@ def _button_dialog(
 
 def _choice_dialog(
     title: str,
-    text: str,
+    text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
     options: Sequence[str],
     default: str | None = None,
     placement: Placement = "box",
@@ -608,7 +619,7 @@ def _choice_dialog(
 
 def _checklist_dialog(
     title: str,
-    text: str,
+    text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
     options: Sequence[str],
     default: Sequence[str] = (),
     placement: Placement = "box",

@@ -267,6 +267,9 @@ class ThinkingBox:
         Returns:
             The box's final text. Finishing again (or after the session
             finished the box) returns it again and echoes nothing.
+
+        Raises:
+            ValueError: If echo isn't True, False or None.
         """
         check_flag("echo", echo, optional=True)
         self._manager.finish(self, echo=echo)

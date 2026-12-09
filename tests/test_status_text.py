@@ -265,10 +265,14 @@ def _three_jobs_kinds() -> list[Any]:
         lambda: merge_formatted_text([HTML("<b>3 jobs</b>"), " | idle"]),
         lambda: Template("{} | idle").format(HTML("<b>3 jobs</b>")),
         lambda: lambda: "3 jobs | idle",
+        lambda: lambda: (("bold", "3 jobs"), ("", " | idle")),
     ]
 
 
-_THREE_JOBS_IDS = ["tuple of pairs", "merge_formatted_text", "Template", "callable returning a callable"]
+_THREE_JOBS_IDS = [
+    "tuple of pairs", "merge_formatted_text", "Template", "callable returning a callable",
+    "callable returning a callable returning a tuple",
+]
 
 
 class TestTextOfEveryKindIsDrawn:
@@ -277,7 +281,7 @@ class TestTextOfEveryKindIsDrawn:
     Template.format()), which prompt_toolkit calls again, drew nothing."""
 
     @pytest.mark.parametrize("name", ["status_text", "message"])
-    @pytest.mark.parametrize("index", range(4), ids=_THREE_JOBS_IDS)
+    @pytest.mark.parametrize("index", range(len(_THREE_JOBS_IDS)), ids=_THREE_JOBS_IDS)
     async def test_it_is_drawn(self, name, index):
         import asyncio
 
@@ -292,3 +296,102 @@ class TestTextOfEveryKindIsDrawn:
                 assert run.done() is False
 
             await run_with(session, lambda text: None, script)
+
+
+class TestEveryKindTheChecksTake:
+    """Kinds of text the checks take that nothing else drew or echoed."""
+
+    @pytest.mark.parametrize("message", [
+        (("class:prompt", "tuple> "),), lambda: 7, lambda: (("", "fn-tuple> "),),
+    ], ids=["tuple of pairs", "callable returning an int", "callable returning a tuple"])
+    async def test_a_line_is_echoed_under_any_prompt_the_session_draws(self, message):
+        """The echo reads the prompt as it's drawn: one prompt_toolkit can't
+        read raised in Enter's handler, stopping the app."""
+        import asyncio
+
+        from tests.test_end_to_end import ENTER, piped_session, run_with, wait_until
+
+        got: list[str] = []
+        with piped_session(rows=12, message=message) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("hi" + ENTER)
+                await wait_until(lambda: got == ["hi"] or run.done())
+                assert not run.done(), run.exception()
+                echoes = ["".join(f[1] for f in e.fragments or []) for e in session._display.transcript.iter_entries()]
+                assert any(echo.endswith("hi\n") for echo in echoes), echoes
+
+            await run_with(session, got.append, script)
+
+    async def test_a_callable_status_returning_a_tuple_of_pairs_is_drawn(self):
+        import asyncio
+
+        from tests.test_end_to_end import piped_session, run_with, screen_lines, wait_until
+
+        with piped_session(rows=12) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                session.status_text = lambda: (("", "tuple status"),)
+                await wait_until(lambda: any("tuple status" in line for line in screen_lines(session)))
+
+            await run_with(session, lambda text: None, script)
+
+    def test_formatted_text_with_a_mouse_handler_is_taken(self):
+        from thinking_prompt import ThinkingPromptSession
+
+        session = ThinkingPromptSession()
+        session._display._print_to_console = lambda content: None  # type: ignore[method-assign]
+        clickable = [("", "click me", lambda event: None)]
+        session.add_response(clickable)
+        session.add_error(clickable)
+        session.status_text = clickable
+
+
+class TestACallableThatNeverReturnsText:
+    """A callable whose result is always callable (a Mock, one returning
+    itself) hung the app at its first draw: the callables were called in
+    a loop with no end, and no key got through."""
+
+    @staticmethod
+    def _returns_itself() -> Any:
+        def again() -> Any:
+            return again
+
+        return again
+
+    def test_drawn_text_refuses_it(self):
+        import threading
+        from unittest.mock import Mock
+
+        from thinking_prompt._text import drawn_text
+
+        for value in (self._returns_itself(), Mock()):
+            outcome: list[object] = []
+
+            def draw(value: Any = value) -> None:
+                try:
+                    drawn_text(value, "a callable status_text must return")
+                except ValueError as exc:
+                    outcome.append(exc)
+
+            thread = threading.Thread(target=draw, daemon=True)
+            thread.start()
+            thread.join(5)
+            assert not thread.is_alive(), "still calling"
+            assert len(outcome) == 1 and "must return" in str(outcome[0])
+
+    async def test_the_status_is_drawn_empty_and_logged(self, caplog):
+        import asyncio
+
+        from tests.test_end_to_end import piped_session, run_with, screen_lines, wait_until
+
+        with piped_session(rows=12) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                session.status_text = "before"
+                await wait_until(lambda: any("before" in line for line in screen_lines(session)))
+                session.status_text = self._returns_itself()
+                await wait_until(lambda: not any("before" in line for line in screen_lines(session)))
+                assert "status_text" in caplog.text
+
+            await asyncio.wait_for(run_with(session, lambda text: None, script), 10)

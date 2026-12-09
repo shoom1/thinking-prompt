@@ -423,9 +423,12 @@ class TestLinks:
 
     @pytest.mark.parametrize("source, shown, gone", [
         ("<https://ja.wikipedia.org/wiki/日本>", "https://ja.wikipedia.org/wiki/日本", "%E6%97%A5"),
-        ("<https://münchen.de/straße>", "https://münchen.de/straße", "xn--"),
         ("<https://example.com/a%20b>", "https://example.com/a%20b", "a b"),
-    ], ids=["non-ASCII path", "non-ASCII host", "an escaped space"])
+        # The joiners spell Persian words and join emoji: part of the text,
+        # as Firefox's address bar keeps them (its bug 582186).
+        ("<https://fa.wikipedia.org/wiki/می%E2%80%8Cخواهم>", "https://fa.wikipedia.org/wiki/می\u200cخواهم", "%E2%80%8C"),
+        ("<https://example.com/👨%E2%80%8D👩>", "https://example.com/👨\u200d👩", "%E2%80%8D"),
+    ], ids=["non-ASCII path", "an escaped space", "a zero-width non-joiner", "a zero-width joiner"])
     def test_an_autolink_markdown_it_rewrites_shows_its_url_once(self, source, shown, gone):
         """markdown-it encodes the URL it links to and decodes the text it
         shows, so they differed and the URL showed twice: `…/日本
@@ -435,6 +438,37 @@ class TestLinks:
         printed = _shown(_terminal(lambda s: s.add_response(f"See {source} now.", markdown=True)))
         assert f"See {shown} now." in printed, printed
         assert gone not in printed
+
+    @pytest.mark.parametrize("source, url", [
+        ("[https://аpple.com/login](https://xn--pple-43d.com/login)", "https://xn--pple-43d.com/login"),
+        ("<https://münchen.de/straße>", "https://xn--mnchen-3ya.de/stra%C3%9Fe"),
+        ("<https://x.com/%E2%80%AEtxt.exe>", "https://x.com/%E2%80%AEtxt.exe"),
+        ("<https://x.com/a%E2%80%8Bb>", "https://x.com/a%E2%80%8Bb"),
+        ("<https://x.com/a%C2%ADb>", "https://x.com/a%C2%ADb"),
+    ], ids=["a Cyrillic а in the host", "a non-ASCII host", "a right-to-left override", "a zero-width space",
+            "a soft hyphen"])
+    def test_a_link_whose_decoded_url_hides_something_shows_the_url_after_it(self, source, url):
+        """Decoded, a host is no longer its punycode (a Cyrillic а looks
+        like an a), and an invisible character is invisible (a
+        right-to-left override turns "txt.exe" around): the URL as
+        written, after the text, was the one sign."""
+        pytest.importorskip("rich")
+        printed = _shown(_terminal(lambda s: s.add_response(f"See {source} now.", markdown=True)))
+        assert f"({url}) now." in printed, printed
+
+    def test_a_link_to_a_url_with_a_broken_host_shows_it(self):
+        """urlsplit() raises for an unclosed IPv6 host."""
+        from thinking_prompt.rich_utils import _is_url
+
+        assert not _is_url("http://[bad/日", "http://[bad/%E6%97%A5")
+
+    def test_a_rich_link_whose_decoded_url_hides_something_shows_the_url_after_it(self):
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        text = Text.from_markup("[link=https://xn--pple-43d.com/login]https://аpple.com/login[/link] now")
+        printed = _shown(_terminal(lambda s: s.add_rich(text)))
+        assert "(https://xn--pple-43d.com/login) now" in printed, printed
 
     @staticmethod
     def _plain(ansi: str) -> str:
@@ -473,6 +507,73 @@ class TestLinks:
             ("the", "bold link https://example.com"), (" docs", "italic link https://example.com"), " end"
         )
         assert self._plain(_renderable_to_ansi(text, width=60)).strip() == "the docs (https://example.com) end"
+
+    @pytest.mark.parametrize("make, shown", [
+        (lambda Text: Text.from_markup(
+            "[link=https://a.example]one [link=https://b.example]two[/link] three[/link] end"),
+         "one two (https://b.example) three (https://a.example) end"),
+        # A link inside a link that ends with it: the outer URL after its
+        # own text, not the inner link's.
+        (lambda Text: Text.from_markup("[link=https://a.example]Read the [link=https://b.example]guide[/link][/link]"),
+         "Read the (https://a.example) guide (https://b.example)"),
+        # Two links over the same text: the later one's (Rich applies it).
+        (lambda Text: Text.from_markup("[link=https://a.example][link=https://b.example]x[/link][/link] end"),
+         "x (https://b.example) end"),
+    ], ids=["inside", "inside, ending with it", "over it"])
+    def test_a_text_link_inside_another_shows_each_url_once(self, make, shown):
+        """The links' spans were taken in order of their starts, and their
+        ends ran backwards: "three" printed twice, the URLs out of place."""
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        assert self._plain(_renderable_to_ansi(make(Text), width=80)).strip() == shown
+
+    def test_text_links_that_overlap_each_show_their_url_after_their_own_text(self):
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        text = Text("abcdef")
+        text.stylize("link https://a.example", 0, 4)
+        text.stylize("link https://b.example", 2, 6)
+        # No space between them in the text, none after the first URL (as
+        # for two links side by side).
+        assert self._plain(_renderable_to_ansi(text, width=80)).strip() == "ab (https://a.example)cdef (https://b.example)"
+
+    def test_a_styled_link_is_written_in_one_piece(self):
+        """Its text was styled a character at a time: Rich wrote each in a
+        code of its own, 4 to 10 times the text a box or the transcript
+        holds."""
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        raw = _renderable_to_ansi(Text.from_markup("See [bold link=https://a.example]the guide[/bold link] first."), width=80)
+        assert "the guide" in raw
+
+    def test_a_link_span_past_the_texts_end_is_shown_as_rich_shows_it(self):
+        """A Text built with such a span raised IndexError; Rich prints it."""
+        pytest.importorskip("rich")
+        from rich.text import Span, Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        text = Text("abc def", spans=[Span(0, 10, "link https://a.example")])
+        assert self._plain(_renderable_to_ansi(text, width=80)).strip() == "abc def (https://a.example)"
+
+    def test_a_text_links_url_comes_before_the_blank_its_text_ends_with(self):
+        """It came after: "foo  (URL)bar"."""
+        pytest.importorskip("rich")
+        from rich.text import Text
+
+        from thinking_prompt.rich_utils import _renderable_to_ansi
+
+        text = Text.from_markup("[link=https://a.example]foo [/link]bar")
+        assert self._plain(_renderable_to_ansi(text, width=80)).strip() == "foo (https://a.example) bar"
 
     def test_a_text_link_with_blank_text_shows_its_url_alone(self):
         pytest.importorskip("rich")
@@ -722,8 +823,13 @@ _BAD_CODES = {
     "ESC before a cursor move": "\x1b\x1b[K[38;2;300;0;0m",
     "ESC before a C1 CSI": "\x1b\x9b\x1b[38;2;256;0;0m",
     "ESC before a bad digit": "\x1b\x1b[²m[²m",
-    # int() refuses a string of more than 4,300 digits.
+    # int() refuses a string of more than 4,300 digits: the parser int()s
+    # the numbers of every sequence, a cursor move's too.
     "5,000 digits": "\x1b[" + "1" * 5000 + "m",
+    "5,000 zeros before a number": "\x1b[" + "0" * 5000 + "31m",
+    "5,000 zeros in a true color": "\x1b[38;2;" + "0" * 5000 + "1;2;3m",
+    "a 5,000-digit cursor move": "\x1b[" + "9" * 5000 + "C",
+    "5,000 zeros before a cursor move": "\x1b[" + "0" * 5000 + "5C",
     # The parser takes a \x01 right after a run's \x02 as text, and parses
     # what follows it.
     # U+009B starts a sequence as ESC [ does.
@@ -756,6 +862,30 @@ class TestMalformedColorCodes:
             session._display.print_now(session.app.output, session._display.printed_contents())
 
         assert _shown(_terminal(print_and_repaint)).count("after") == 2
+
+    @pytest.mark.parametrize("code", _BAD_CODES.values(), ids=_BAD_CODES.keys())
+    def test_a_welcome_message_with_one_prints_and_repaints(self, code: str):
+        """A banner's color codes are kept, made safe: one raised when the
+        session started."""
+        from thinking_prompt import AppInfo
+
+        def print_and_repaint(session: ThinkingPromptSession) -> None:
+            session._print_welcome()
+            session._display.print_now(session.app.output, session._display.printed_contents())
+
+        raw = _terminal(print_and_repaint, app_info=AppInfo(name="App", welcome_message=f"before {code}inside\x1b[0m after"))
+        assert _shown(raw).count("after") == 2
+
+    def test_a_welcome_message_keeps_its_own_escapes_as_an_ansi_box_does(self):
+        """Its zero-width text (a hyperlink the app wrote) and a cursor move
+        are the app's own, as 0.4.1 printed them; only what the parser
+        can't read is made safe."""
+        from thinking_prompt import AppInfo
+
+        link = "\x01\x1b]8;;https://docs.example\x1b\\\x02Docs\x01\x1b]8;;\x1b\\\x02"
+        raw = _terminal(lambda s: s._print_welcome(), app_info=AppInfo(name="App", welcome_message=f"{link} A\x1b[5CB"))
+        assert "\x1b]8;;https://docs.example" in raw
+        assert "A     B" in _shown(raw)
 
     @pytest.mark.parametrize("path", ["markdown", "rich", "code"])
     def test_a_cursor_move_isnt_spaces(self, path: str):
@@ -797,6 +927,79 @@ class TestMalformedColorCodes:
         for style, *_ in fragments:
             Style([]).get_attrs_for_style_str(style)  # raises for a color it can't use
         assert "inside after" in fragment_list_to_text(fragments)
+
+
+def _printable(fragments: Any) -> None:
+    """Print ``fragments`` to a terminal: prompt_toolkit raises at a style
+    it can't use (the stuck "Press ENTER" screen, in the app)."""
+    from prompt_toolkit.output.color_depth import ColorDepth
+    from prompt_toolkit.renderer import print_formatted_text as print_to_output
+    from prompt_toolkit.styles import Style
+
+    output = Vt100_Output(io.StringIO(), lambda: Size(rows=24, columns=80), term="xterm-256color")
+    print_to_output(output, fragments, Style([]), color_depth=ColorDepth.DEPTH_24_BIT)
+
+
+def _streamed(chunks: Any) -> Any:
+    """What an "ansi" box's parse of ``chunks``, fed one after another, makes."""
+    from thinking_prompt._text import coalesce
+    from thinking_prompt.thinking_control import _AnsiStream
+
+    stream = _AnsiStream()
+    fragments: list[Any] = []
+    for chunk in chunks:
+        fragments += stream.feed(chunk)
+    return coalesce(fragments)
+
+
+class TestTheParsersStateFromChunkToChunk:
+    """Where prompt_toolkit's parser is when a text ends (outside zero-width
+    text, just after a run, inside one passed on open), carried to the
+    next: each of these missed, the parser met a bad code and raised."""
+
+    @pytest.mark.parametrize("text", [
+        # After a run, a \x01 is text; the \x01 after it starts a run.
+        "\x01a\x02\x01\x01b\x02\x01\x1b[\xb2m\x02",
+        # A color code ends "just after a run".
+        "\x01a\x02\x1b[31m\x01b\x02\x01\x1b[\xb2m\x02",
+    ], ids=["a \\x01 read as text, then a run", "a color code, then a run"])
+    def test_a_text_draws_whole_and_a_character_at_a_time(self, text):
+        from thinking_prompt._text import fixed_sequences
+
+        _printable(to_formatted_text(ANSI(fixed_sequences(text).text)))
+        assert _streamed(text) == _streamed([text])
+        _printable(_streamed(text))
+
+    @pytest.mark.parametrize("chunks", [
+        # Text that ends a chunk after a run leaves it "outside".
+        ["\x01a\x02x", "\x01\x02\x01\x1b[\xb2m\x02"],
+        # A run passed on open is still open at the next chunk's end.
+        ["\x01" + "x" * 5000, "yyy", "\x02\x01\x1b[\xb2m\x02 after"],
+    ], ids=["text after a run ends a chunk", "a long run open over three chunks"])
+    def test_chunks_draw_as_the_whole_text_does(self, chunks):
+        streamed = _streamed(chunks)
+        _printable(streamed)
+        assert streamed == _streamed(["".join(chunks)])
+
+    def test_every_short_text_draws_and_streams_as_it_does_whole(self):
+        """Every text of up to 6 pieces of those that move the parser's
+        state (19,530 texts), whole, split at each piece, and a character
+        at a time; a random fuzz rarely lines them up."""
+        import itertools
+
+        from thinking_prompt._text import fixed_sequences
+
+        pieces = ["\x01", "\x02", "x", "\x1b[31m", "\x1b[\xb2m"]
+        for length in range(1, 7):
+            for combo in itertools.product(pieces, repeat=length):
+                text = "".join(combo)
+                for colors_only in (False, True):
+                    _printable(to_formatted_text(ANSI(fixed_sequences(text, colors_only=colors_only).text)))
+                whole = _streamed([text])
+                _printable(whole)
+                cuts = list(itertools.accumulate(len(piece) for piece in combo))[:-1]
+                for chunks in [*([text[:cut], text[cut:]] for cut in cuts), list(text)]:
+                    assert _streamed(chunks) == whole, (text, chunks)
 
 
 # Control characters a terminal acts on: U+009D starts an OSC (this one

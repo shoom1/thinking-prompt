@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import ctypes
 import logging
 import os
 import select
 import sys
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Container, Coroutine, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import (
     TYPE_CHECKING,
@@ -114,17 +115,62 @@ def _keys_waiting(inp: Input) -> bool:
     (an input with no descriptor or handle)."""
     try:
         if sys.platform == "win32":
-            from ctypes import windll
-
-            # The console's input handle, or a pipe input's event: signaled
-            # while input waits. Only Windows inputs have one (an Input in
-            # general doesn't: AttributeError, below).
-            handle = cast("Any", inp).handle
-            return bool(windll.kernel32.WaitForSingleObject(handle, 0) == 0)
+            # Only Windows inputs have a handle (an Input in general
+            # doesn't: AttributeError, below).
+            return _console_keys_waiting(cast("Any", inp).handle)
         ready, _, _ = select.select([inp.fileno()], [], [], 0)
         return bool(ready)
     except Exception:
         return False
+
+
+# The console input records looked at: a key press among the first ones.
+_PEEKED_RECORDS = 64
+_KEY_EVENT = 1
+
+
+def _console_keys_waiting(handle: Any) -> bool:
+    """Windows: whether a key press waits on ``handle``, a console's input
+    handle or a pipe input's event. A console's is signaled by any record
+    waiting, a key's release too (the Enter that started the app leaves
+    one), or focus moving, and prompt_toolkit reads only key presses as
+    keys; a pipe input's event is signaled by keys."""
+    from ctypes import byref
+    from ctypes.wintypes import DWORD
+
+    from prompt_toolkit.win32_types import INPUT_RECORD
+
+    kernel32 = cast("Any", ctypes).windll.kernel32
+    if kernel32.WaitForSingleObject(handle, 0) != 0:
+        return False
+    records = (INPUT_RECORD * _PEEKED_RECORDS)()
+    count = DWORD(0)
+    if not kernel32.PeekConsoleInputW(handle, records, _PEEKED_RECORDS, byref(count)):
+        return True  # not a console's: a pipe input's event
+    return _key_pressed(records[: count.value], _win32_keycodes())
+
+
+def _win32_keycodes() -> Container[int]:
+    """The virtual key codes prompt_toolkit reads as keys of their own (an
+    arrow, F1) when the key has no character."""
+    if sys.platform == "win32":
+        from prompt_toolkit.input.win32 import ConsoleInputReader
+
+        return ConsoleInputReader.keycodes
+    return ()
+
+
+def _key_pressed(records: Iterable[Any], keycodes: Container[int]) -> bool:
+    """Whether console input ``records`` hold a key press prompt_toolkit
+    reads as a key: one with a character, or a key in ``keycodes``. A
+    key's release, a modifier pressed alone (Alt, from Alt+Tab) or focus
+    moving is none."""
+    return any(
+        record.EventType == _KEY_EVENT
+        and record.Event.KeyEvent.KeyDown
+        and (record.Event.KeyEvent.uChar.UnicodeChar != "\x00" or record.Event.KeyEvent.VirtualKeyCode in keycodes)
+        for record in records
+    )
 
 
 def _note(content: object, takes: str) -> str | FormattedText:
@@ -283,11 +329,14 @@ class ThinkingPromptSession:
                 the line in the prompt and says the session is busy;
                 "queue" takes the line, shows it under the prompt, and
                 prompt_async() returns it next. Up on an empty prompt
-                takes the newest queued line back to edit.
+                takes the newest queued line back to edit. Lines typed
+                before the app was up (typeahead) are kept in either mode.
 
         Raises:
             TypeError: If spinner isn't a Spinner or None, app_info an
-                AppInfo or None, or theme a str or a ThinkingPromptStyles.
+                AppInfo or None, history a prompt_toolkit History or None,
+                completer a prompt_toolkit Completer or None, or theme
+                None, a str or a ThinkingPromptStyles.
             ValueError: If an option is out of range or of the wrong kind:
                 thinking_max_lines isn't an int of at least 0,
                 transcript_limit one of at least 0 (or None), or
@@ -320,6 +369,10 @@ class ThinkingPromptSession:
             raise TypeError(f"spinner must be a Spinner or None, got {spinner!r}")
         if app_info is not None and not isinstance(app_info, AppInfo):
             raise TypeError(f"app_info must be an AppInfo or None, got {app_info!r}")
+        if history is not None and not isinstance(history, History):
+            raise TypeError(f"history must be a prompt_toolkit History or None, got {history!r}")
+        if completer is not None and not isinstance(completer, Completer):
+            raise TypeError(f"completer must be a prompt_toolkit Completer or None, got {completer!r}")
 
         _check_shown_text("message", message)
         _check_shown_text("status_text", status_text, rich=True)
@@ -404,7 +457,7 @@ class ThinkingPromptSession:
         )
 
         # Input history (for up/down arrow)
-        self._input_history = history or InMemoryHistory()
+        self._input_history = history if history is not None else InMemoryHistory()
 
         # Input handler callback (can be set via @on_input decorator or run_async)
         self._input_handler: InputHandler | None = None
@@ -950,7 +1003,10 @@ class ThinkingPromptSession:
             return
 
         content = self._app_info.get_welcome_content()
-        self._display.welcome(content)
+        try:
+            self._display.welcome(content)
+        except ValueError:
+            logger.exception("The welcome_message callable's result isn't text; nothing is printed")
 
     # =========================================================================
     # Thinking API
@@ -1102,10 +1158,11 @@ class ThinkingPromptSession:
 
     @property
     def has_queued_input(self) -> bool:
-        """True while a line typed while busy (input_while_busy="queue")
-        waits: prompt_async() returns it next, without waiting. Always
-        False with "refuse". A loop takes them all with
-        ``while session.has_queued_input: ... await session.prompt_async()``."""
+        """True while a line typed while busy (input_while_busy="queue"),
+        or typed before the app was up (typeahead, in either mode), waits:
+        prompt_async() returns it next, without waiting. A loop takes them
+        all with ``while session.has_queued_input: ... await
+        session.prompt_async()``."""
         return bool(self._queued)
 
     @asynccontextmanager
@@ -1506,7 +1563,12 @@ class ThinkingPromptSession:
 
         Returns:
             The handler function (unchanged).
+
+        Raises:
+            TypeError: If func isn't callable.
         """
+        if not callable(func):
+            raise TypeError(f"on_input() takes a function, got {func!r}")
         self._input_handler = func
         return func
 
@@ -1598,8 +1660,9 @@ class ThinkingPromptSession:
         Call it inside ``async with session:`` (a handler of run_async() is
         inside too, e.g. to ask a follow-up). The app runs for the whole
         block; this only waits for the next line it accepts. Lines queued
-        while busy (input_while_busy="queue") come first, oldest first, each
-        echoed as it's returned.
+        while busy (input_while_busy="queue"), and lines typed before the
+        app was up (typeahead, in either mode), come first, oldest first,
+        each echoed as it's returned.
 
         Returns:
             The input line.
@@ -1814,6 +1877,7 @@ class ThinkingPromptSession:
 
         Raises:
             ValueError: If no handler is provided and none was registered.
+            TypeError: If the handler isn't callable.
 
         Example:
             # Option 1: Pass handler directly
@@ -1831,12 +1895,14 @@ class ThinkingPromptSession:
 
             await session.run_async()  # Uses registered handler
         """
-        effective_handler = handler or self._input_handler
+        effective_handler = handler if handler is not None else self._input_handler
         if effective_handler is None:
             raise ValueError(
                 "No handler provided. Either pass a handler to run_async() "
                 "or register one with @session.on_input decorator."
             )
+        if not callable(effective_handler):
+            raise TypeError(f"run_async() takes a function, got {effective_handler!r}")
         async with self:
             # The input loop runs in a task of its own: boxes a sync handler
             # opens are its own, not the app's (an app's startup box is).
@@ -1955,6 +2021,7 @@ class ThinkingPromptSession:
 
         Raises:
             ValueError: If no handler is provided and none was registered.
+            TypeError: If the handler isn't callable.
         """
         asyncio.run(self.run_async(handler))
 
@@ -2063,7 +2130,7 @@ class ThinkingPromptSession:
     async def yes_no_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         yes_text: str = "Yes",
         no_text: str = "No",
         *,
@@ -2093,8 +2160,9 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``title`` or a button's text isn't a str, or
-                ``text`` isn't text.
+            ValueError: If ``title`` or a button's text isn't a str,
+                ``text`` isn't text, ``placement`` isn't "box", "inline" or
+                None, or ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             if await session.yes_no_dialog("Confirm", "Delete this file?"):
@@ -2107,7 +2175,7 @@ class ThinkingPromptSession:
     async def message_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         ok_text: str = "OK",
         *,
         placement: Placement | None = None,
@@ -2132,8 +2200,9 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``title`` or ``ok_text`` isn't a str, or ``text``
-                isn't text.
+            ValueError: If ``title`` or ``ok_text`` isn't a str, ``text``
+                isn't text, ``placement`` isn't "box", "inline" or None, or
+                ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             await session.message_dialog("Info", "Operation completed.")
@@ -2145,7 +2214,7 @@ class ThinkingPromptSession:
     async def button_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         options: Sequence[str],
         *,
         placement: Placement | None = None,
@@ -2173,9 +2242,10 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``options`` is empty, isn't a sequence of str,
-                or lists an option twice, or ``title`` isn't a str or
-                ``text`` isn't text.
+            ValueError: If ``options`` is empty, isn't a list or tuple of
+                strs, or lists an option twice, ``title`` isn't a str,
+                ``text`` isn't text, ``placement`` isn't "box", "inline" or
+                None, or ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             action = await session.button_dialog(
@@ -2193,7 +2263,7 @@ class ThinkingPromptSession:
     async def choice_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         options: Sequence[str],
         default: str | None = None,
         *,
@@ -2225,9 +2295,11 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``options`` is empty, isn't a sequence of str,
-                or lists an option twice, ``default`` isn't one of them,
-                ``title`` isn't a str or ``text`` isn't text.
+            ValueError: If ``options`` is empty, isn't a list or tuple of
+                strs, or lists an option twice, ``default`` isn't one of
+                them, ``title`` isn't a str, ``text`` isn't text,
+                ``placement`` isn't "box", "inline" or None, or
+                ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             theme = await session.choice_dialog(
@@ -2244,7 +2316,7 @@ class ThinkingPromptSession:
     async def checklist_dialog(
         self,
         title: str,
-        text: str,
+        text: AnyFormattedText | Sequence[OneStyleAndTextTuple],
         options: Sequence[str],
         default: Sequence[str] = (),
         *,
@@ -2274,10 +2346,11 @@ class ThinkingPromptSession:
                 another event loop than the session's.
             EOFError: If the session stops while the dialog is open (see
                 show_dialog()).
-            ValueError: If ``options`` is empty, isn't a sequence of str,
-                or lists an option twice, ``default`` isn't a sequence of
-                them (a str or None), ``title`` isn't a str or ``text``
-                isn't text.
+            ValueError: If ``options`` is empty, isn't a list or tuple of
+                strs, or lists an option twice, ``default`` isn't a list or
+                tuple of them (a str or None), ``title`` isn't a str,
+                ``text`` isn't text, ``placement`` isn't "box", "inline" or
+                None, or ``max_height`` isn't an int of at least 1 or None.
 
         Example:
             tools = await session.checklist_dialog(
@@ -2336,6 +2409,8 @@ class ThinkingPromptSession:
             ))
 
         Example (subclass):
+            from prompt_toolkit.widgets import Label
+
             from thinking_prompt import ButtonConfig, Dialog
 
             class MyDialog(Dialog):

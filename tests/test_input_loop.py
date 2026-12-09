@@ -1596,6 +1596,207 @@ class TestQueue:
         assert ran == []
 
 
+# Windows virtual key codes: Enter, Shift, the left arrow.
+_VK_RETURN, _VK_SHIFT, _VK_LEFT = 0x0D, 0x10, 0x25
+# Keys prompt_toolkit names by their code (its ConsoleInputReader.keycodes).
+_KEYCODES = {_VK_LEFT: "left"}
+
+
+def _record(kind: int, down: bool = False, char: str = "\x00", vk: int = _VK_RETURN):
+    """A Windows console input record: a key (1) pressed or released, with
+    its character and virtual key code, or another kind (16, focus; 4, the
+    window's size)."""
+    from prompt_toolkit.win32_types import INPUT_RECORD
+
+    record = INPUT_RECORD()
+    record.EventType = kind
+    if kind == 1:
+        record.Event.KeyEvent.KeyDown = down
+        record.Event.KeyEvent.VirtualKeyCode = vk
+        record.Event.KeyEvent.uChar.UnicodeChar = char
+    return record
+
+
+class TestKeysWaitingOnWindows:
+    """A console's input handle is signaled by any record waiting: a key's
+    release (the Enter that started the app leaves one), a focus or a
+    window-size event, a modifier pressed alone (Alt, from Alt+Tab). prompt_toolkit
+    reads none of them as a key, so the typeahead window stayed open until
+    the first key after the UI showed."""
+
+    @pytest.mark.parametrize("records, waiting", [
+        ([], False),
+        ([(1, False, "\r")], False),
+        ([(16,), (4,)], False),
+        ([(1, True, "\x00", _VK_SHIFT)], False),
+        ([(1, False, "\r"), (1, True, "a", 0x41)], True),
+        ([(1, True, "\x00", _VK_LEFT)], True),
+    ], ids=["none", "a key's release", "focus and size", "shift alone", "a release, then a press", "an arrow"])
+    def test_only_a_key_press_prompt_toolkit_reads_is_a_key(self, records, waiting):
+        from thinking_prompt.session import _key_pressed
+
+        assert _key_pressed([_record(*record) for record in records], _KEYCODES) is waiting
+
+    @pytest.mark.parametrize("signaled, peeked, waiting", [
+        (False, [], False),
+        (True, [(1, False, "\r")], False),
+        (True, [(1, False, "\r"), (1, True, "a", 0x41)], True),
+        (True, None, True),
+    ], ids=["nothing waits", "a key's release", "a key press", "not a console (a pipe input's event)"])
+    def test_the_console_is_peeked(self, monkeypatch, signaled, peeked, waiting):
+        import ctypes
+        from types import SimpleNamespace
+
+        from thinking_prompt import session as session_module
+        from thinking_prompt.session import _console_keys_waiting
+
+        def peek(handle, records, length, count):
+            if peeked is None:
+                return 0  # PeekConsoleInputW fails on a handle that isn't a console's
+            for i, record in enumerate(peeked):
+                records[i] = _record(*record)
+            count._obj.value = len(peeked)
+            return 1
+
+        kernel32 = SimpleNamespace(
+            WaitForSingleObject=lambda handle, timeout: 0 if signaled else 0x102, PeekConsoleInputW=peek
+        )
+        monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
+        monkeypatch.setattr(session_module, "_win32_keycodes", lambda: _KEYCODES)
+        assert _console_keys_waiting(5) is waiting
+
+
+async def _busy_block_after_typeahead(session, inp, typed: str, later: str):  # type: ignore[no-untyped-def]
+    """Keys ``typed`` before the app is up; the block is busy (never asks);
+    once the typed keys are in the buffer, ``later`` is typed."""
+    release = asyncio.Event()
+
+    async def client() -> None:
+        async with session:
+            await release.wait()
+
+    inp.send_text(typed)  # typed while the app starts: typeahead
+    run = asyncio.ensure_future(client())
+    try:
+        await wait_until(lambda: session.app.is_running and session._default_buffer.text == typed)
+        assert session._typeahead_ending  # typeahead was on and its first batch is read
+        await asyncio.sleep(0.05)  # the UI is up: the typed batch is over
+        inp.send_text(later)
+        await wait_until(lambda: session._hint is not None)
+        return session._default_buffer.text, session.has_queued_input
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(run, return_exceptions=True), 2)
+
+
+class TestTypeaheadEnds:
+    """The typeahead window closes after its first batch of keys, and a
+    second `async with` starts its own: left open, every later busy Enter
+    was queued and every busy Ctrl+D a quit."""
+
+    async def test_typeahead_ends_after_its_first_batch_enter_is_refused(self):
+        with piped_session() as (session, inp):
+            text, queued = await _busy_block_after_typeahead(session, inp, "a", "b" + ENTER)
+        assert (text, queued) == ("ab", False)
+
+    async def test_typeahead_ends_after_its_first_batch_ctrl_d_says_busy(self):
+        with piped_session() as (session, inp):
+            release = asyncio.Event()
+
+            async def client() -> None:
+                async with session:
+                    await release.wait()
+
+            inp.send_text("a")
+            run = asyncio.ensure_future(client())
+            try:
+                await wait_until(lambda: session.app.is_running and session._default_buffer.text == "a")
+                await asyncio.sleep(0.05)
+                session._default_buffer.reset()
+                inp.send_text(CTRL_D)
+                await wait_until(lambda: session._hint is not None)
+                assert not session._typed_eof
+            finally:
+                release.set()
+                await asyncio.wait_for(asyncio.gather(run, return_exceptions=True), 2)
+
+    async def test_a_second_run_typeahead_ends_too(self):
+        """Run 1 has typeahead (its end leaves _typeahead_ending set); run 2's
+        typeahead must end after its own first batch."""
+        with piped_session() as (session, inp):
+            inp.send_text("x" + ENTER)
+
+            async def first() -> None:
+                async with session:
+                    assert await session.prompt_async() == "x"
+
+            await asyncio.wait_for(first(), 3)
+            text, queued = await _busy_block_after_typeahead(session, inp, "a", "b" + ENTER)
+        assert (text, queued) == ("ab", False)
+
+    async def test_a_typed_ctrl_d_left_over_doesnt_quit_the_next_run(self):
+        """Run 1: a Ctrl+D typed before the app was up, the block never asks.
+        Run 2 asks: it gets the next line, not a stale EOFError."""
+        with piped_session() as (session, inp):
+            inp.send_text(CTRL_D)
+
+            async def first() -> None:
+                async with session:
+                    await asyncio.sleep(0.2)  # never asks; the typed Ctrl+D is read
+
+            await asyncio.wait_for(first(), 3)
+            got: list[str] = []
+
+            async def second() -> None:
+                async with session:
+                    got.append(await session.prompt_async())
+
+            run = asyncio.ensure_future(second())
+            await wait_until(lambda: session._pending_input is not None and not session._pending_input.done() or run.done())
+            inp.send_text("y" + ENTER)
+            await asyncio.wait_for(run, 3)
+        assert got == ["y"]
+
+    async def test_a_typed_ctrl_d_alone_with_a_loop_that_asks_at_once_ends_it(self):
+        """Only a Ctrl+D typed before the app is up, and a loop that asks at
+        once: prompt_async() raises EOFError (whichever comes first, the read
+        or the ask)."""
+        with piped_session() as (session, inp):
+            inp.send_text(CTRL_D)
+            got: list[str] = []
+
+            async def client() -> None:
+                async with session:
+                    try:
+                        await session.prompt_async()
+                    except EOFError:
+                        got.append("EOF")
+
+            await asyncio.wait_for(client(), 3)
+        assert got == ["EOF"]
+
+    async def test_ctrl_d_at_an_asking_prompt_while_the_window_is_open_ends_the_loop(self):
+        """White-box (ta08): the window still open when the loop already asks
+        (as a key's release left it on Windows): Ctrl+D at that idle
+        prompt quits at once, as any idle Ctrl+D does."""
+        with piped_session() as (session, inp):
+            got: list[str] = []
+
+            async def client() -> None:
+                async with session:
+                    try:
+                        await session.prompt_async()
+                    except EOFError:
+                        got.append("EOF")
+
+            run = asyncio.ensure_future(client())
+            await wait_until(lambda: session._pending_input is not None and not session._pending_input.done())
+            session._typeahead = True  # as a key-up record left it
+            inp.send_text(CTRL_D)
+            await asyncio.wait_for(run, 3)
+        assert got == ["EOF"]
+
+
 class TestTypeahead:
     """Keys typed before the session first asks for input, while the app
     starts (imports, a client's setup): 0.4.1 ran the line and quit on a

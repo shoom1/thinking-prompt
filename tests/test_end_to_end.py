@@ -1296,6 +1296,44 @@ class TestQuickStart:
                 session.exit()
                 await asyncio.wait_for(run, timeout=2)
 
+    async def test_run_async_takes_a_falsy_callable_as_the_handler(self):
+        """It was taken for no handler: `handler or registered`."""
+        class Handler:
+            def __init__(self) -> None:
+                self.lines: list[str] = []
+
+            def __call__(self, text: str) -> None:
+                self.lines.append(text)
+
+            def __bool__(self) -> bool:
+                return False
+
+        handler = Handler()
+        with piped_session() as (session, inp):
+            session.on_input(lambda text: None)  # never called
+            run = asyncio.create_task(session.run_async(handler))
+            try:
+                await wait_until(lambda: waiting_for_input(session))
+                inp.send_text("hello" + ENTER)
+                await wait_until(lambda: handler.lines == ["hello"])
+            finally:
+                session.exit()
+                await asyncio.wait_for(run, timeout=2)
+
+    @pytest.mark.parametrize("register", [False, True], ids=["run_async(42)", "on_input(42)"])
+    async def test_a_handler_that_isnt_callable_raises_type_error(self, register):
+        """Each was taken, and every line then failed in the handler."""
+        with piped_session() as (session, _):
+            if register:
+                with pytest.raises(TypeError, match=r"^on_input\(\) takes a function, got 42$"):
+                    session.on_input(42)  # type: ignore[type-var]
+                assert session._input_handler is None
+            else:
+                with pytest.raises(TypeError, match=r"^run_async\(\) takes a function, got 42$"):
+                    # Bounded: it ran the app, waiting for a line.
+                    await asyncio.wait_for(session.run_async(42), timeout=2)  # type: ignore[arg-type]
+                assert not session.app.is_running
+
     async def test_run_async_with_no_handler_at_all_raises(self):
         with piped_session() as (session, inp), pytest.raises(ValueError, match="No handler provided"):
             await asyncio.wait_for(session.run_async(), timeout=2)

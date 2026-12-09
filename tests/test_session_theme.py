@@ -103,6 +103,7 @@ class TestSetThemeRefused:
 
 _BAD_FIELDS = [
     ("color_accent", "bright_red"),  # Rich's name, not prompt_toolkit's
+    ("color_accent", "bold"),  # a style, not a color: a token is a color
     ("dialog_button_focused", "danger"),
     ("error_message", 5),
     ("markdown_link", "fg:ansired"),  # prompt_toolkit's syntax in a Rich field
@@ -117,14 +118,14 @@ class TestThemeFieldsChecked:
     named only the color ("Wrong color format 'danger'"), and a markdown
     field raised Rich's own StyleSyntaxError."""
 
-    @pytest.mark.parametrize("field,value", _BAD_FIELDS, ids=[f for f, _ in _BAD_FIELDS])
+    @pytest.mark.parametrize("field,value", _BAD_FIELDS, ids=[f"{f}={v!r}" for f, v in _BAD_FIELDS])
     def test_the_constructor_names_the_field(self, field, value):
         if field.startswith("markdown"):
             pytest.importorskip("rich")
         with pytest.raises(ValueError, match=rf"^ThinkingPromptStyles {field}: "):
             ThinkingPromptSession(theme=ThinkingPromptStyles(**{field: value}))
 
-    @pytest.mark.parametrize("field,value", _BAD_FIELDS, ids=[f for f, _ in _BAD_FIELDS])
+    @pytest.mark.parametrize("field,value", _BAD_FIELDS, ids=[f"{f}={v!r}" for f, v in _BAD_FIELDS])
     def test_set_theme_names_the_field(self, field, value):
         if field.startswith("markdown"):
             pytest.importorskip("rich")

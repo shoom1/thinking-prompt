@@ -33,6 +33,21 @@ class TestAppInfo:
         with pytest.raises(dataclasses.FrozenInstanceError):
             AppInfo(name="App").name = "Other"  # type: ignore[misc]
 
+    @pytest.mark.parametrize("kwargs, message", [
+        ({"name": 5}, r"^AppInfo name must be a str, got 5$"),
+        ({"name": HTML("<b>App</b>")}, r"^AppInfo name must be a str, got HTML\("),
+        ({"name": "App", "version": 1.0}, r"^AppInfo version must be a str \(or None\), got 1\.0$"),
+        ({"name": "App", "welcome_message": 5},
+         r"^AppInfo welcome_message must be a str, a callable or None, got 5$"),
+        ({"name": "App", "welcome_message": HTML("<b>Hi</b>")},
+         r"^AppInfo welcome_message must be a str, a callable or None, got HTML\("),
+    ], ids=["name an int", "name HTML", "version a float", "message an int", "message HTML"])
+    def test_its_text_is_checked(self, kwargs, message):
+        """Anything else was shown as its repr: the banner showed
+        "HTML('<b>App</b>')"."""
+        with pytest.raises(ValueError, match=message):
+            AppInfo(**kwargs)
+
 
 class TestDefaults:
     """A session with no AppInfo."""
@@ -108,11 +123,37 @@ class TestOptionChecks:
         with pytest.raises(ValueError, match=message):
             ThinkingPromptSession(**kwargs)
 
+    def test_a_history_thats_falsy_while_empty_is_the_one_used(self):
+        """`history or InMemoryHistory()` dropped it for an empty one."""
+        from prompt_toolkit.history import InMemoryHistory
+
+        class Counted(InMemoryHistory):
+            def __len__(self) -> int:
+                return len(self._storage)
+
+        history = Counted()
+        assert ThinkingPromptSession(history=history)._input_history is history
+
+    def test_prompt_toolkits_own_histories_and_completers_are_taken(self, tmp_path):
+        from prompt_toolkit.completion import FuzzyCompleter, ThreadedCompleter, WordCompleter
+        from prompt_toolkit.history import FileHistory, InMemoryHistory, ThreadedHistory
+
+        words = WordCompleter(["a"])
+        for history in (InMemoryHistory(), FileHistory(str(tmp_path / "h")), ThreadedHistory(InMemoryHistory())):
+            ThinkingPromptSession(history=history)
+        for completer in (words, FuzzyCompleter(words), ThreadedCompleter(words)):
+            ThinkingPromptSession(completer=completer)
+
     @pytest.mark.parametrize("kwargs,message", [
         ({"spinner": ("a", "b")}, r"^spinner must be a Spinner or None, got \('a', 'b'\)$"),
         ({"app_info": "MyApp"}, r"^app_info must be an AppInfo or None, got 'MyApp'$"),
         ({"theme": 5}, r"^theme must be a theme name or a ThinkingPromptStyles, got 5$"),
-    ], ids=["spinner", "app_info", "theme"])
+        # The "Press ENTER" screen at start and at every Enter (no line
+        # reached the handler), or at every key.
+        ({"history": "~/.myapp_history"},
+         r"^history must be a prompt_toolkit History or None, got '~/\.myapp_history'$"),
+        ({"completer": len}, r"^completer must be a prompt_toolkit Completer or None, got <built-in function len>$"),
+    ], ids=["spinner", "app_info", "theme", "history", "completer"])
     def test_an_object_of_the_wrong_kind_raises_type_error(self, kwargs, message):
         """As a dialog's ButtonConfigs and fields do: spinner=5 raised
         ValueError, app_info="MyApp" failed when the app started, and
@@ -261,7 +302,9 @@ class TestBanner:
         (banner,) = console
         assert "App v1.0" in banner
 
-    @pytest.mark.parametrize("message", ["", lambda: "", lambda: None])
+    @pytest.mark.parametrize("message", [
+        "", lambda: "", lambda: None, lambda: HTML(""), lambda: [], lambda: [("bold", "")],
+    ], ids=["str", "callable str", "callable None", "HTML", "no pairs", "an empty pair"])
     def test_an_empty_welcome_message_prints_nothing(self, message):
         assert _banner(AppInfo(name="t", welcome_message=message)) == ([], [])
 
@@ -271,6 +314,22 @@ class TestBanner:
     def test_a_welcome_message_replaces_the_name_and_version(self, message):
         _, console = _banner(AppInfo(name="App", version="1.0", welcome_message=message))
         assert console == ["Hello there\n"]
+
+    @pytest.mark.parametrize("message, style", [
+        (lambda: HTML("<b>Hello</b> there"), "class:b"),
+        (lambda: [("bold", "Hello"), ("", " there")], "bold"),
+    ], ids=["HTML", "pairs"])
+    def test_a_welcome_message_can_return_formatted_text(self, message, style):
+        """It printed its repr."""
+        session = ThinkingPromptSession(app_info=AppInfo(name="App", welcome_message=message))
+        keep_console(session._display)
+        session._print_welcome()
+        assert echoed(session._display) == ["Hello there\n"]
+        assert (style, "Hello") in list(session._display.kept[0])
+
+    def test_a_welcome_message_returning_what_isnt_text_prints_nothing_and_is_logged(self, caplog):
+        assert _banner(AppInfo(name="App", welcome_message=lambda: 5)) == ([], [])
+        assert "welcome_message" in caplog.text
 
     def test_a_welcome_message_can_be_a_rich_renderable(self):
         pytest.importorskip("rich")

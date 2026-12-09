@@ -9,9 +9,11 @@ the package works without them installed.
 from __future__ import annotations
 
 import re
+import unicodedata
 from functools import lru_cache
-from itertools import pairwise
+from itertools import groupby, pairwise
 from typing import Any
+from urllib.parse import urlsplit
 
 from ._text import fixed_sequences
 
@@ -44,16 +46,39 @@ def _ansi_safe(text: str) -> str:
     return fixed_sequences(_OSC.sub("", text), colors_only=True).text
 
 
+# The zero-width non-joiner and joiner: invisible, but part of the text.
+_JOINERS = "\u200c\u200d"
+
+
 def _is_url(text: str, url: str) -> bool:
     """True if a link showing ``text`` shows its URL already ("x@y" shows
     "mailto:x@y", and an autolink markdown-it's decoding of the URL it
-    encoded): the URL isn't shown again."""
+    encoded): the URL isn't shown again.
+
+    Decoded text shows the URL only where the decoding hides nothing: not
+    a host (its punycode: a Cyrillic "а" looks like an "a"), an invisible
+    character (a right-to-left override turns "txt.exe" around), or a
+    space (an escaped one keeps the URL whole for the terminal). The
+    joiners are text, as Firefox's address bar takes them: they spell
+    Persian words and join emoji."""
+    if text in (url, url.split(":", 1)[-1]):
+        return True
     decoded = _decoded(url)
-    # Decoded, an escaped space would split the URL for the terminal: that
-    # text doesn't show the URL.
-    return text in (url, url.split(":", 1)[-1]) or (
-        text == decoded and not any(char.isspace() for char in decoded)
+    return (
+        text == decoded
+        and (host := _host(url)) is not None
+        and _host(decoded) == host
+        and not any(char.isspace() or (unicodedata.category(char) == "Cf" and char not in _JOINERS) for char in decoded)
     )
+
+
+def _host(url: str) -> str | None:
+    """``url``'s host as written, None for one urlsplit() can't read (an
+    unclosed "[")."""
+    try:
+        return urlsplit(url).netloc
+    except ValueError:
+        return None
 
 
 def _decoded(url: str) -> str:
@@ -87,36 +112,60 @@ def _with_urls(text: Any, console: Any) -> Any:
     """``text`` (a Text) with each link's URL after it, in brackets (a link
     with no text shows its URL, one whose text is its URL nothing more),
     the link's text in markdown.link, the URL in markdown.link_url."""
+    from rich.text import Span
+
     def url_of(style: Any) -> str | None:
         return console.get_style(style, default="none").link if style else None
 
-    links: list[list[Any]] = []  # [start, end, URL], a link's pieces joined
+    original = text
+    text = text.copy()
+    # A span past the text's end (one built by hand) ends with it, as Rich
+    # draws it.
+    text.spans = [Span(span.start, min(span.end, len(text)), span.style) for span in text.spans]
     spans: list[tuple[int, int, str | None]] = [(0, len(text), url_of(text.style))]
     spans += [(span.start, span.end, url_of(span.style)) for span in text.spans]
+    # The URL each character links to: the last span's that sets one, as
+    # Rich combines them (a link inside a link has the inner one's).
+    owner: list[str | None] = [None] * len(text)
+    for start, end, url in spans:
+        if url:
+            owner[start:end] = [url] * len(owner[start:end])
+    links: list[list[Any]] = []  # [start, end, URL], a link's spans joined
+    last: dict[str, list[Any]] = {}
     for start, end, url in sorted(spans, key=lambda span: span[0]):
         if not url:
             continue
-        if links and links[-1][2] == url and start <= links[-1][1]:
-            links[-1][1] = max(links[-1][1], end)
+        if url in last and start <= last[url][1]:
+            last[url][1] = max(last[url][1], end)
         else:
-            links.append([start, end, url])
+            last[url] = [start, end, url]
+            links.append(last[url])
     if not links:
-        return text
-    text = text.copy()
+        return original
     plain = text.plain
-    # Each link's URL to show after its text, and whether in brackets.
-    added: list[tuple[str, bool] | None] = []
+    # The URLs to show after the character at each offset, and whether in
+    # brackets: after the link's own text (what no link inside it took),
+    # its last character that isn't blank.
+    added: dict[int, list[tuple[str, bool]]] = {}
     for start, end, url in links:
-        shown = plain[start:end].strip()
+        own = [i for i in range(start, end) if owner[i] == url]
+        if not own:
+            continue
+        shown = "".join(plain[i] for i in own).strip()
         is_url = _is_url(shown, url)
-        text.stylize("markdown.link_url" if is_url else "markdown.link", start, end)
-        added.append(None if is_url else (url, bool(shown)))
-    pieces = text.divide(link[1] for link in links)
+        # Styled a run of its own text at a time: a character at a time,
+        # Rich writes each in a code of its own.
+        for _, run in groupby(enumerate(own), key=lambda pair: pair[1] - pair[0]):
+            indices = [i for _, i in run]
+            text.stylize("markdown.link_url" if is_url else "markdown.link", indices[0], indices[-1] + 1)
+        if not is_url:
+            after = max((i for i in own if not plain[i].isspace()), default=own[-1]) + 1
+            added.setdefault(after, []).append((url, bool(shown)))
+    offsets = sorted(added)
     with_urls = text.blank_copy()
-    for piece, after in zip(pieces, [*added, None], strict=True):
+    for piece, offset in zip(text.divide(offsets), [*offsets, None], strict=True):
         with_urls.append_text(piece)
-        if after is not None:
-            url, bracketed = after
+        for url, bracketed in added.get(offset, []) if offset is not None else []:
             with_urls.append(" (" if bracketed else "")
             with_urls.append(url, style="markdown.link_url")
             with_urls.append(")" if bracketed else "")
@@ -323,7 +372,7 @@ def _get_markdown_cls() -> Any:
             return styled("link_url", [text(url)])
         if _is_url(shown, url):
             return styled("link_url", tokens)
-        if shown == _decoded(url):
+        if shown == _decoded(url) and any(char.isspace() for char in shown):
             # An autolink with an escaped space: the URL as written, once.
             return styled("link_url", [text(url)])
         return [*styled("link", tokens), text(" ("), *styled("link_url", [text(url)]), text(")")]

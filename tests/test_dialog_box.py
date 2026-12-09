@@ -391,6 +391,54 @@ class TestStyledButtonFocus:
 
             await run_with(session, lambda text: None, script)
 
+    @staticmethod
+    def _reversed_cells(session, label: str) -> list[bool]:  # type: ignore[no-untyped-def]
+        """Whether each cell of the button showing ``label``, "<" to ">", is
+        drawn reversed."""
+        from prompt_toolkit.styles import default_ui_style, merge_styles
+
+        screen = session.app.renderer.last_rendered_screen
+        style = merge_styles([default_ui_style(), session._style])
+        for y, row in enumerate(_rows(session)):
+            if label in row:
+                x = row.index(label)
+                left, right = row.rindex("<", 0, x), row.index(">", x)
+                return [
+                    bool(style.get_attrs_for_style_str(screen.data_buffer[y][i].style).reverse)
+                    for i in range(left, right + 1)
+                ]
+        raise AssertionError(f"{label!r} isn't on screen")
+
+    @pytest.mark.parametrize("style", [
+        "reverse", "noreverse reverse", "reverse noreverse", "reverse noreverse reverse", "bold",
+    ])
+    async def test_focus_flips_reverse_on_every_cell_whichever_of_them_the_style_ends_with(self, style):
+        """prompt_toolkit applies the last of "reverse" and "noreverse":
+        "reverse noreverse reverse" is reversed, and showed no focus."""
+        from tests.test_end_to_end import LEFT, piped_session, run_with, wait_until
+
+        with piped_session(rows=20, theme="dark") as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                dialog = Dialog("T", "B", [
+                    ButtonConfig("Delete", result=1, style=style),
+                    ButtonConfig("Keep", result=2, focused=True),
+                ])
+                shown = asyncio.ensure_future(session.show_dialog(dialog))
+                await wait_until(lambda: "Keep" in "".join(_rows(session)))
+                plain = self._reversed_cells(session, "Delete")
+                inp.send_text(LEFT)
+                for _ in range(100):  # up to 1 s for focus to show: hidden, it never does
+                    if self._reversed_cells(session, "Delete") != plain:
+                        break
+                    await asyncio.sleep(0.01)
+                focused = self._reversed_cells(session, "Delete")
+                assert all(a != b for a, b in zip(plain, focused, strict=True)), (plain, focused)
+                dialog.cancel()
+                await shown
+
+            await run_with(session, lambda text: None, script)
+
     async def test_an_unstyled_focused_button_keeps_the_accent(self):
         from tests.test_end_to_end import piped_session, run_with, wait_until
 
