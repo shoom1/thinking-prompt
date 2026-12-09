@@ -1235,6 +1235,7 @@ class TestInputLoopLifetime:
                 assert not run.done()
                 inp.send_text("yes" + ENTER)
                 await wait_until(lambda: answers == ["yes"])
+                await wait_until(lambda: waiting_for_input(session))  # the loop asks again
                 inp.send_text("next" + ENTER)
                 await wait_until(lambda: handled == ["/deploy", "next"])
                 assert echoed_inputs(session) == ["/deploy", "yes", "next"]
@@ -3471,6 +3472,7 @@ class TestFormFields:
                 dialog.cancel()                      # closed with the menu open
                 await wait_until(lambda: results == [None])
                 assert menus() == []
+                await wait_until(lambda: waiting_for_input(session))  # the handler returned
                 inp.send_text("go" + ENTER)          # shown again: b, no menu
                 await wait_until(lambda: dialog_rendered(session))
                 assert not on_screen(session, "│d")
@@ -4384,6 +4386,9 @@ class TestDialogFields:
                 inp.send_text(TAB + ENTER)           # OK
                 await wait_until(lambda: results == [{"d": "beta"}])
                 assert len(session.app.layout.container.floats) == 1
+                # The handler returns after the result is in: a line typed
+                # before the loop waits again is refused as busy.
+                await wait_until(lambda: waiting_for_input(session))
                 inp.send_text("again" + ENTER)
                 await wait_until(lambda: dialog_rendered(session))
                 assert on_screen(session, "alpha")   # a new show starts from the default
