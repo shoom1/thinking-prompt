@@ -1635,9 +1635,6 @@ class ThinkingPromptSession:
         self._print_welcome()
         self._app_task = asyncio.current_task()
         self._typeahead = self._typeahead_ending = self._typed_eof = False
-        # Each block starts at an empty prompt, as with no lines queued: a
-        # draft left when the last one ended goes.
-        self._default_buffer.reset()
         started = asyncio.Event()
         def pre_run() -> None:
             # Keys the terminal holds from before the app started reading
@@ -1716,6 +1713,12 @@ class ThinkingPromptSession:
         and the boxes nobody else will end end."""
         self._app_run = None
         self._queued.clear()
+        # The next block starts at an empty prompt, as with no lines queued
+        # (a draft the app sets before it stays).
+        self._default_buffer.reset()
+        # An exit() a query asked for that outlives the block is this
+        # block's: it doesn't stop the next one.
+        self._exit_after_query = False
         # The UI is gone. End the boxes nobody else will end, echoing
         # them below its last frame; a live task's box is left to it,
         # and ended when that task ends if the task doesn't end it
@@ -1884,6 +1887,7 @@ class ThinkingPromptSession:
                 "A query is already running: one at a time "
                 "(start a task for work beside it)"
             )
+        run = self._app_run  # the app's run the query belongs to
         mark = object()
         context = contextvars.copy_context()
         context.run(_QUERY_MARK.set, mark)
@@ -1914,7 +1918,7 @@ class ThinkingPromptSession:
                     # has unwound, so no other query runs beside its cleanup
                     # (Ctrl+C still reaches it).
                     outlived = True
-                    task.add_done_callback(self._outlived_query_ended)
+                    task.add_done_callback(lambda task: self._outlived_query_ended(task, run))
                     raise
                 self._abandoned_query_ended(task)
                 raise
@@ -1927,7 +1931,7 @@ class ThinkingPromptSession:
             return task.result()
         finally:
             if not outlived:
-                self._query_ended()
+                self._query_ended(run)
 
     def _abandoned_query_ended(self, task: asyncio.Task[Any]) -> None:
         """A query its caller was cancelled out of has unwound: its boxes
@@ -1940,15 +1944,18 @@ class ThinkingPromptSession:
                 exc_info=task.exception(),
             )
 
-    def _outlived_query_ended(self, task: asyncio.Task[Any]) -> None:
+    def _outlived_query_ended(self, task: asyncio.Task[Any], run: asyncio.Future[Any] | None) -> None:
         """A query its caller stopped waiting for has unwound: what its end
-        does, now."""
-        self._abandoned_query_ended(task)
-        self._query_ended()
+        does, now. The slot is freed whatever ending its boxes raises."""
+        try:
+            self._abandoned_query_ended(task)
+        finally:
+            self._query_ended(run)
 
-    def _query_ended(self) -> None:
-        """The foreground query has ended: the slot is free, and what waited
-        for its end happens."""
+    def _query_ended(self, run: asyncio.Future[Any] | None) -> None:
+        """The foreground query, started in the app's ``run``, has ended: the
+        slot is free, and what waited for its end happens (an exit() it
+        asked for stops that run only, not a later block's)."""
         self._foreground = None
         self._query_mark = None
         self._query_cancelled = False
@@ -1956,7 +1963,8 @@ class ThinkingPromptSession:
         if self._exit_after_query:
             # The query called exit(): it has ended, so the app stops.
             self._exit_after_query = False
-            self._exit_app()
+            if run is self._app_run:
+                self._exit_app()
         if self._cancel_line_pending:
             # One line after all the boxes the Ctrl+C ended, those of
             # the query's sub-tasks too.

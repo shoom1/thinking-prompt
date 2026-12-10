@@ -117,6 +117,47 @@ class TestLifetime:
             assert not session.app.is_running
             assert session._app_run is None
 
+    async def test_a_draft_the_app_sets_before_the_first_block_stays(self):
+        """The input line is the app's to fill (Stability): emptied as each
+        block started, a draft set before the first one went."""
+        from prompt_toolkit.enums import DEFAULT_BUFFER
+
+        with piped_session() as (session, inp):
+            buffer = session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)
+            buffer.text = "git status"
+            async with session:
+                assert buffer.text == "git status"
+                inp.send_text(ENTER)
+                assert await asyncio.wait_for(session.prompt_async(), timeout=2) == "git status"
+
+    async def test_an_outlived_querys_exit_stops_only_its_own_block(self):
+        """A query that called exit() and outlived its caller (cancelled
+        twice) stopped the next block once it unwound."""
+        release, cleaning = asyncio.Event(), asyncio.Event()
+
+        async def work() -> None:
+            session.exit()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await asyncio.shield(release.wait())
+
+        with piped_session() as (session, inp):
+            async with session:
+                caller = asyncio.ensure_future(session.query(work()))
+                await asyncio.sleep(0.05)
+                caller.cancel()
+                await cleaning.wait()
+                caller.cancel()
+                await asyncio.wait({caller})
+            async with session:
+                release.set()
+                await asyncio.sleep(0.1)  # the old query unwinds
+                assert session.app.is_running and not session.app.is_done
+                inp.send_text("next" + ENTER)
+                assert await asyncio.wait_for(session.prompt_async(), timeout=2) == "next"
+
     async def test_each_block_starts_with_an_empty_prompt(self):
         """A draft left at the prompt when a block ended was there when the
         next one started: typing on gave "half a thoughthello". (Lines
@@ -816,6 +857,43 @@ class TestCancelOnce:
     blocks awaiting their cleanup, isn't cancelled again by the app stopping
     or its caller being cancelled. Each Ctrl+C cancels again: the way out
     of a cleanup that hangs."""
+
+    async def test_an_outlived_querys_end_frees_the_slot_even_if_it_raises(self, monkeypatch):
+        """Ending a query that outlived its caller (its boxes echoed) could
+        raise, and left the slot taken: every later query() refused."""
+        started, cleaning, release = (asyncio.Event() for _ in range(3))
+
+        async def work() -> None:
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+
+        with piped_session() as (session, inp):
+
+            async def body() -> None:
+                caller = asyncio.create_task(session.query(work()))
+                await started.wait()
+                caller.cancel()
+                await cleaning.wait()
+                caller.cancel()
+                await asyncio.gather(caller, return_exceptions=True)
+
+                def broken(*args: object, **kwargs: object) -> None:
+                    raise OSError("the terminal is gone")
+
+                monkeypatch.setattr(session, "_cleanup_after_handler", broken)
+                release.set()
+                await asyncio.sleep(0.05)
+                monkeypatch.undo()
+                assert await session.query(asyncio.sleep(0, result="next")) == "next"
+
+            async def script(run: asyncio.Task[None]) -> None:
+                await finished(run)
+
+            await run_loop(session, body, script)
 
     async def test_a_query_holds_the_slot_until_it_ends_when_its_caller_stops_waiting(self):
         """Its caller cancelled twice (a timeout, then shutdown) stops
