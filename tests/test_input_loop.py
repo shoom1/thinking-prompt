@@ -66,6 +66,19 @@ class TestLifetime:
                 assert session.app.is_running
             assert not session.app.is_running
 
+    async def test_each_block_starts_with_an_empty_prompt(self):
+        """A draft left at the prompt when a block ended was there when the
+        next one started: typing on gave "half a thoughthello". (Lines
+        queued with Enter went already.)"""
+        with piped_session() as (session, inp):
+            async with session:
+                inp.send_text("half a thought")
+                await wait_until(lambda: session._default_buffer.text == "half a thought")
+            async with session:
+                assert session._default_buffer.text == ""
+                inp.send_text("hello" + ENTER)
+                assert await asyncio.wait_for(session.prompt_async(), timeout=2) == "hello"
+
     async def test_entering_again_after_entering_was_cancelled_runs_the_app(self):
         """Cancelled as it entered, the block let go of the app before it
         had stopped: entered again at once, the app wasn't running, and the

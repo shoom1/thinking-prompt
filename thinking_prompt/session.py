@@ -1616,6 +1616,9 @@ class ThinkingPromptSession:
         self._print_welcome()
         self._app_task = asyncio.current_task()
         self._typeahead = self._typeahead_ending = self._typed_eof = False
+        # Each block starts at an empty prompt, as with no lines queued: a
+        # draft left when the last one ended goes.
+        self._default_buffer.reset()
         started = asyncio.Event()
         def pre_run() -> None:
             # Keys the terminal holds from before the app started reading
