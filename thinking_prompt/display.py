@@ -320,10 +320,11 @@ class Display:
             code: The source code to highlight.
             language: The programming language (default: "python").
         """
+        # Rendered before it's kept: a repaint can't meet what printing
+        # couldn't render.
+        rendered = _highlight_code(code, language, code_theme=self._code_theme)
         self._transcript.append_code(code, language)
-        self._print_to_console(
-            ANSI(_highlight_code(code, language, code_theme=self._code_theme))
-        )
+        self._print_to_console(ANSI(rendered))
 
     def welcome(self, content: Any) -> None:
         """

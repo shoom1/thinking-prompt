@@ -300,6 +300,43 @@ class TestAddCode:
         (entry,) = _entries(session)
         assert entry.language == "javascript"
 
+    @pytest.mark.parametrize(
+        "args,message",
+        [
+            ((None,), "code must be a str, got None"),
+            ((123,), "code must be a str, got 123"),
+            ((b"x = 1",), "code must be a str, got b'x = 1'"),
+            (("x = 1", None), "language must be a str, got None"),
+            (("x = 1", ["py"]), "language must be a str, got ['py']"),
+        ],
+        ids=["None", "int", "bytes", "language None", "language list"],
+    )
+    def test_code_and_language_are_strs(self, args, message):
+        """add_code(None) raised AttributeError from inside the highlighter
+        and left its entry in the transcript: every later repaint (a
+        resize, set_theme(repaint=True)) raised on it, and the resize
+        brought up prompt_toolkit's "Press ENTER" screen."""
+        session = _session()
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            session.add_code(*args)
+        assert _entries(session) == []
+        session.add_response("next")
+        session.set_theme("dark", repaint=True)
+
+    def test_code_that_fails_to_render_isnt_kept(self, monkeypatch):
+        """Rendered before it's kept: a repaint can't meet what printing
+        couldn't render."""
+        import thinking_prompt.display as display
+
+        def broken(*args: Any, **kwargs: Any) -> str:
+            raise RuntimeError("highlighter")
+
+        monkeypatch.setattr(display, "_highlight_code", broken)
+        session = _session()
+        with pytest.raises(RuntimeError):
+            session.add_code("x = 1")
+        assert _entries(session) == []
+
 
 class TestAddRich:
     def test_the_renderable_is_printed_as_rich_draws_it_and_kept_as_drawn(self, monkeypatch):

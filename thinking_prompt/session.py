@@ -1460,9 +1460,15 @@ class ThinkingPromptSession:
             code: The source code to highlight.
             language: The programming language (default: "python").
 
+        Raises:
+            ValueError: If ``code`` or ``language`` isn't a str (decode
+                bytes first). Nothing is printed or kept then.
+
         Example:
             session.add_code("def hello():\\n    return 'world'", "python")
         """
+        check_text("code", code)
+        check_text("language", language)
         self._display.code(code, language)
 
     def add_rich(self, renderable: Any) -> None:
