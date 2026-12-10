@@ -117,8 +117,7 @@ class StreamingContent:
             if self._closed:
                 return
             count = self._line_count()
-            if index < -count:
-                raise IndexError(f"line index {index} out of range for {count} line(s)")
+            _check_line_index(index, count)
             if index < 0:
                 index += count
             if index < count:
@@ -147,8 +146,7 @@ class StreamingContent:
             width: Columns to lay a Panel or Table out in (None: the
                 terminal's, as Rich finds it).
         """
-        from .rich_utils import _renderable_to_ansi
-        self.append(_renderable_to_ansi(renderable, theme=theme, width=width))
+        self.append(rich_text(renderable, theme=theme, width=width))
 
     def set_line_rich(
         self, index: int, renderable: Any, *, theme: Any = None, width: int | None = None
@@ -166,17 +164,43 @@ class StreamingContent:
             ValueError: If it renders to more than one line (e.g. markup
                 with a newline, or a Panel).
         """
-        from .rich_utils import _renderable_to_ansi
-        # The newline that ends the line isn't a second line.
-        ansi = _renderable_to_ansi(renderable, theme=theme, width=width).rstrip("\n")
-        rows = ansi.count("\n") + 1
-        if rows > 1:
-            raise ValueError(
-                f"set_line_rich() takes one line; {renderable!r} renders to {rows}"
-            )
-        self.set_line(index, ansi)
+        self.set_line(index, rich_line(renderable, theme=theme, width=width))
+
+    def check_index(self, index: int) -> None:
+        """Raise IndexError if a negative ``index`` is before the first line,
+        as set_line() would (thread-safe)."""
+        with self._lock:
+            _check_line_index(index, self._line_count())
 
     @property
     def text(self) -> str:
         """Alias for get_content() for convenience."""
         return self.get_content()
+
+
+def _check_line_index(index: int, count: int) -> None:
+    """Raise IndexError if a negative ``index`` is before the first of
+    ``count`` lines."""
+    if index < -count:
+        raise IndexError(f"line index {index} out of range for {count} line(s)")
+
+
+def rich_text(renderable: Any, *, theme: Any = None, width: int | None = None) -> str:
+    """A Rich renderable or markup string as ANSI text (see append_rich())."""
+    from .rich_utils import _renderable_to_ansi
+    return _renderable_to_ansi(renderable, theme=theme, width=width)
+
+
+def rich_line(renderable: Any, *, theme: Any = None, width: int | None = None) -> str:
+    """A Rich renderable or markup string as one line of ANSI text.
+
+    Raises:
+        ValueError: If it renders to more than one line (e.g. markup with
+            a newline, or a Panel).
+    """
+    # The newline that ends the line isn't a second line.
+    ansi = rich_text(renderable, theme=theme, width=width).rstrip("\n")
+    rows = ansi.count("\n") + 1
+    if rows > 1:
+        raise ValueError(f"set_line_rich() takes one line; {renderable!r} renders to {rows}")
+    return ansi

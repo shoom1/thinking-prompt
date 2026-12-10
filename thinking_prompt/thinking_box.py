@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from .streaming import rich_line, rich_text
 from .types import check_flag, check_text
 
 if TYPE_CHECKING:
@@ -171,11 +172,10 @@ class ThinkingBox:
         """
         content = self._writable("append_rich")
         if content is not None:
-            self._as_ansi(lambda: content.append_rich(
-                renderable,
-                theme=self._manager.rich_theme,
-                width=self._manager.output_width,
-            ))
+            ansi = rich_text(
+                renderable, theme=self._manager.rich_theme, width=self._manager.output_width
+            )
+            self._write_ansi(lambda: content.append(ansi))
 
     def set_line_rich(self, index: int, renderable: Any) -> None:
         """Replace one line with a Rich renderable, in the session's theme;
@@ -193,24 +193,20 @@ class ThinkingBox:
         _check_index(index)
         content = self._writable("set_line_rich")
         if content is not None:
-            self._as_ansi(lambda: content.set_line_rich(
-                index,
-                renderable,
-                theme=self._manager.rich_theme,
-                width=self._manager.output_width,
-            ))
+            line = rich_line(
+                renderable, theme=self._manager.rich_theme, width=self._manager.output_width
+            )
+            content.check_index(index)
+            self._write_ansi(lambda: content.set_line(index, line))
 
-    def _as_ansi(self, write: Callable[[], None]) -> None:
-        """Make a Rich write with the box in ANSI: switched before it, so
-        its line never shows its escapes as text, and back if it raises
-        (it raises before writing anything), so the box stays as it was."""
-        previous = self._control.content_format
+    def _write_ansi(self, write: Callable[[], None]) -> None:
+        """Write rendered Rich text with the box in ANSI: switched before
+        the write, so its line never shows its escapes as text. What can
+        fail (rendering, the index) is done before, so a failed write
+        changes nothing, and never puts back a format another write made
+        (it put the box back to plain under a second worker's text)."""
         self._control.set_content_format("ansi")
-        try:
-            write()
-        except BaseException:
-            self._control.set_content_format(previous)
-            raise
+        write()
 
     @property
     def text(self) -> str:
