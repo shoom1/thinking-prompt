@@ -10,9 +10,31 @@ stops job 1, and `rm ...` asks first. Ctrl+C at the prompt leaves the jobs
 running; Ctrl+D exits and stops them. Ctrl+T shows all of the output.
 """
 import asyncio
+import contextlib
 import itertools
+import os
+import signal
+import sys
 
 from thinking_prompt import AppInfo, ThinkingPromptSession
+
+
+async def stop(proc: asyncio.subprocess.Process) -> None:
+    """Stop a job's shell and every command it started (a pipeline's, a
+    script's children), then wait for it: killing the shell alone left
+    them running, still writing after the demo exited."""
+    if proc.returncode is None:
+        if sys.platform == "win32":
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/F", "/T", "/PID", str(proc.pid),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await killer.wait()
+        else:
+            # The job's own process group (start_new_session below).
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+    await proc.wait()
 
 
 async def main() -> None:
@@ -32,6 +54,8 @@ async def main() -> None:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            # A process group of its own, which stop() ends whole.
+            start_new_session=sys.platform != "win32",
         )
         assert proc.stdout is not None
         try:
@@ -42,8 +66,7 @@ async def main() -> None:
                     box.append(line.decode(errors="replace"))
             code = await proc.wait()
         except asyncio.CancelledError:  # /stop, or the demo exiting
-            if proc.returncode is None:
-                proc.kill()
+            await stop(proc)
             raise
         report = session.add_success if code == 0 else session.add_error
         report(f"[{n}] {command}: exit {code}")
