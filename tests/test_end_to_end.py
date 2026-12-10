@@ -8,6 +8,7 @@ together (e.g. several keys arriving in one read). These tests run
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 from collections.abc import Awaitable, Iterator
@@ -19,6 +20,7 @@ import pytest
 from prompt_toolkit.application import Application, create_app_session
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import PipeInput, create_pipe_input
 from prompt_toolkit.layout import BufferControl, HSplit
 from prompt_toolkit.output import DummyOutput
@@ -1369,6 +1371,66 @@ class TestHandlerErrors:
                 await wait_until(lambda: delivered == ["next"])
 
             await run_with(session, async_work if is_async else work, script)
+
+
+class _FullDisk(InMemoryHistory):
+    """A history backend whose store fails, as a FileHistory does once its
+    directory is gone or the disk is full."""
+
+    def store_string(self, string: str) -> None:
+        raise OSError(28, "No space left on device")
+
+
+class TestAHistoryThatFails:
+    """The history backend is the app's (FileHistory, say): when storing a
+    line fails, the line still runs, and the input loop goes on. The
+    failure is logged, and said once. (It stopped the session, and the
+    lines queued behind it never ran.)"""
+
+    async def test_lines_typed_at_the_prompt_still_run(self, caplog: pytest.LogCaptureFixture):
+        delivered: list[str] = []
+
+        with piped_session(history=_FullDisk()) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("one" + ENTER)
+                await wait_until(lambda: delivered == ["one"] and waiting_for_input(session))
+                inp.send_text("two" + ENTER)
+                await wait_until(lambda: delivered == ["one", "two"] and waiting_for_input(session))
+                warnings = [t for t in transcript_texts(session._display) if t.startswith("[WARN]")]
+                assert warnings == [
+                    "[WARN] The input history couldn't save a line: "
+                    "OSError: [Errno 28] No space left on device\n"
+                ]
+                await settled_renders(session)  # the prompt reloads its history as it's redrawn
+                inp.send_text(UP)  # the session's own lines are still recalled
+                await wait_until(lambda: session._default_buffer.text == "two")
+
+            with caplog.at_level(logging.ERROR, logger="thinking_prompt"):
+                await run_with(session, delivered.append, script)
+        assert [r.exc_info[0] for r in caplog.records if r.exc_info] == [OSError, OSError]
+
+    async def test_queued_lines_still_run(self):
+        delivered: list[str] = []
+        release = asyncio.Event()
+
+        async def handler(text: str) -> None:
+            delivered.append(text)
+            if text == "one":
+                await release.wait()
+
+        with piped_session(history=_FullDisk(), input_while_busy="queue") as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("one" + ENTER)
+                await wait_until(lambda: delivered == ["one"])
+                inp.send_text("two" + ENTER + "three" + ENTER)
+                await wait_until(lambda: list(session._queued) == ["two", "three"])
+                release.set()
+                await wait_until(lambda: delivered == ["one", "two", "three"] and waiting_for_input(session))
+                assert echoed_inputs(session) == ["one", "two", "three"]
+
+            await run_with(session, handler, script)
 
 
 class TestWhatEnterRecords:

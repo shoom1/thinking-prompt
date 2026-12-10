@@ -460,6 +460,7 @@ class ThinkingPromptSession:
 
         # Input history (for up/down arrow)
         self._input_history = history if history is not None else InMemoryHistory()
+        self._history_warned = False  # a failure to store a line was said
 
         # Input handler callback (can be set via @on_input decorator or run_async)
         self._input_handler: InputHandler | None = None
@@ -584,7 +585,12 @@ class ThinkingPromptSession:
         """A line becomes input: it goes into the input history (↑) and
         is echoed."""
         if text.strip():
-            self._input_history.append_string(text)
+            try:
+                self._input_history.append_string(text)
+            except Exception as exc:
+                # The backend is the app's (a FileHistory whose directory
+                # went, a full disk): the line still runs.
+                self._history_failed(exc)
             if self._echo_input:
                 self._display.user_input(self._get_prompt_string(), text)
 
@@ -592,6 +598,15 @@ class ThinkingPromptSession:
         """Seconds since the last key was processed (a dialog that opens
         as the user types holds its keys: DialogManager._keys_held)."""
         return time.monotonic() - self._last_key_at
+
+    def _history_failed(self, exc: Exception) -> None:
+        """Storing a line in the input history raised: logged each time,
+        said once (↑ still recalls the session's lines)."""
+        logger.error("The input history couldn't save a line", exc_info=exc)
+        if not self._history_warned:
+            self._history_warned = True
+            detail = format_exception_detail(exc)
+            self._display.warning(f"The input history couldn't save a line: {detail}")
 
     def _key_read(self, _processor: object) -> None:
         """A key processed. The app's first read of its input brings the
