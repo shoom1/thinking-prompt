@@ -501,8 +501,13 @@ class Dialog:
         """Enter on a lone choice list, after it picks: click the first
         button, as Enter on it would; with no buttons, close with the pick.
         The buttons are read when pressed: they can be set after the dialog
-        is laid out."""
-        configs = self._button_configs()
+        is laid out. If reading them raises, that's reported as a click's
+        error is, and the dialog stays open."""
+        try:
+            configs = self._button_configs()
+        except Exception as exc:
+            self._report_button_error(exc)
+            return
         if configs:
             self._click_handler(configs[0])()
         else:
@@ -537,12 +542,17 @@ class Dialog:
                         "must be regular functions"
                     )
             except Exception as exc:
-                logger.error("Dialog button handler raised", exc_info=exc)
-                if self._manager is not None:
-                    detail = format_exception_detail(exc)
-                    self._manager._session.add_error(f"Dialog button error: {detail}")
+                self._report_button_error(exc)
 
         return click
+
+    def _report_button_error(self, exc: Exception) -> None:
+        """A button's click raised: logged with its traceback, and shown as
+        an error line; the dialog stays open."""
+        logger.error("Dialog button handler raised", exc_info=exc)
+        if self._manager is not None:
+            detail = format_exception_detail(exc)
+            self._manager._session.add_error(f"Dialog button error: {detail}")
 
     def _is_open(self) -> bool:
         """An opening is under way (in any session): its result isn't set."""

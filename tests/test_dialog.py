@@ -616,6 +616,30 @@ class TestDialogButtons:
         assert last.text == "[ERROR] Dialog button error: KeyError: 'x'\n"
         assert any(r.exc_info and r.exc_info[0] is KeyError for r in caplog.records)
 
+    async def test_get_buttons_raising_at_a_lone_choice_pick_is_reported_as_a_click(self, caplog):
+        """Enter on a lone ChoiceField reads the buttons again, to press the
+        first: a get_buttons() that raised then raised in the key handler
+        (prompt_toolkit's "Press ENTER" screen)."""
+        import logging
+
+        from thinking_prompt import ChoiceField, ThinkingPromptSession
+
+        session = ThinkingPromptSession()
+        d = Dialog("T", fields=[ChoiceField("c", "", options=["x", "y"])])
+        d._prepare(session._dialogs)
+
+        def boom() -> list[ButtonConfig]:
+            raise KeyError("x")
+
+        d.get_buttons = boom  # type: ignore[method-assign]
+        with caplog.at_level(logging.ERROR, logger="thinking_prompt"):
+            d._accept_choice()
+
+        assert d._result_future is not None and not d._result_future.done()
+        last = session._display.transcript.iter_entries()[-1]
+        assert last.text == "[ERROR] Dialog button error: KeyError: 'x'\n"
+        assert any(r.exc_info and r.exc_info[0] is KeyError for r in caplog.records)
+
     async def test_handler_returning_awaitable_is_closed_and_reported(self, caplog):
         import logging
 
