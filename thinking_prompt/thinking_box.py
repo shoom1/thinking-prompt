@@ -23,6 +23,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _check_index(index: object) -> None:
+    """Raise ValueError unless ``index`` is an int (not a bool): a line's."""
+    if not isinstance(index, int) or isinstance(index, bool):
+        raise ValueError(f"index must be an int, got {index!r}")
+
+
 def _no_content(what: str) -> TypeError:
     return TypeError(
         f"{what}(): this box shows a content callback's text; it has no content of its own"
@@ -118,7 +124,12 @@ class ThinkingBox:
     # -- content ---------------------------------------------------------------
 
     def append(self, chunk: str) -> None:
-        """Append a chunk of text (thread-safe)."""
+        """Append a chunk of text (thread-safe).
+
+        Raises:
+            ValueError: If ``chunk`` isn't a str (decode bytes first).
+        """
+        check_text("chunk", chunk)
         content = self._writable("append")
         if content is not None:
             content.append(chunk)
@@ -130,10 +141,13 @@ class ThinkingBox:
         indices past the end add empty lines up to it.
 
         Raises:
-            ValueError: If ``text`` holds a newline (it's one line).
+            ValueError: If ``index`` isn't an int, or ``text`` isn't a str
+                or holds a newline (it's one line).
             IndexError: If a negative index is out of range (any negative
                 index, on an empty box).
         """
+        _check_index(index)
+        check_text("text", text)
         content = self._writable("set_line")
         if content is not None:
             content.set_line(index, text)
@@ -172,9 +186,11 @@ class ThinkingBox:
             renderable: Rich markup string or Rich renderable object.
 
         Raises:
-            ValueError: If it renders to more than one line.
+            ValueError: If ``index`` isn't an int, or it renders to more
+                than one line.
             IndexError: If a negative index is before the first line.
         """
+        _check_index(index)
         content = self._writable("set_line_rich")
         if content is not None:
             self._as_ansi(lambda: content.set_line_rich(

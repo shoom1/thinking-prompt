@@ -67,6 +67,28 @@ class TestWriting:
             box.set_line(0, "a\nb")
         assert box.text == "line0\n"
 
+    @pytest.mark.parametrize(
+        "write,message",
+        [
+            (lambda box: box.append(None), "chunk must be a str, got None"),
+            (lambda box: box.append(b"x"), "chunk must be a str, got b'x'"),
+            (lambda box: box.set_line(0, None), "text must be a str, got None"),
+            (lambda box: box.set_line(0, 5), "text must be a str, got 5"),
+            (lambda box: box.set_line("0", "x"), "index must be an int, got '0'"),
+            (lambda box: box.set_line(True, "x"), "index must be an int, got True"),
+        ],
+        ids=["append None", "append bytes", "set_line None", "set_line int", "index str", "index bool"],
+    )
+    def test_writes_are_checked(self, write, message):
+        """Streamed model or subprocess output can bring a None delta, or
+        bytes: they raised internal errors (append(None): AttributeError
+        'NoneType' object has no attribute 'split')."""
+        box = make_manager().create_box()
+        box.append("kept\n")
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            write(box)
+        assert box.text == "kept\n"
+
     def test_len_counts_lines(self):
         box = make_manager().create_box()
         box.append("line0\nline1\n")
