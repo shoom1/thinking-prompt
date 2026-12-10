@@ -1616,8 +1616,7 @@ class ThinkingPromptSession:
             await asyncio.wait({waiting, run}, return_when=asyncio.FIRST_COMPLETED)
         except BaseException:
             run.cancel()
-            self._app_run = None
-            self._app_task = None
+            await self._until_stopped(run, self._let_go_of_app)
             raise
         finally:
             waiting.cancel()
@@ -1633,25 +1632,50 @@ class ThinkingPromptSession:
         run = self._app_run
         if run is None:
             return
-        try:
-            self._exit_app()
-            await asyncio.wait({run})
-        finally:
-            self._app_run = None
-            self._queued.clear()
-            # The UI is gone. End the boxes nobody else will end, echoing
-            # them below its last frame; a live task's box is left to it,
-            # and ended when that task ends if the task doesn't end it
-            # (_box_owner_ended).
-            self._manager.finish_owned_by(self._app_task)
-            self._app_task = None
-            self._frames.cancel()
-            self._resizes.cancel()
+        self._exit_app()
+        await self._until_stopped(run, self._app_ended)
         error = None if run.cancelled() else run.exception()
         # Stdin closing stops the app with EOFError, which prompt_async()
         # has raised already.
         if error is not None and not isinstance(error, EOFError) and exc_info[1] is None:
             raise error
+
+    async def _until_stopped(self, run: asyncio.Future[Any], ended: Callable[[], None]) -> None:
+        """Wait for the app's run to end, then call ``ended`` (which lets go
+        of it). Let go of sooner, a block entered again at once started the
+        app while the old run still stopped, and its cleanup undid the new
+        one. The wait goes on through a cancellation, raised once the run
+        has ended: prompt_toolkit stops in a few loop turns. (A query's
+        cleanup is the app's own code, and can take any time: see
+        _run_query.)"""
+        cancelled: asyncio.CancelledError | None = None
+        while not run.done():
+            try:
+                await asyncio.wait({run})
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        ended()
+        if cancelled is not None:
+            raise cancelled
+
+    def _let_go_of_app(self) -> None:
+        """The app's run has ended before the block was entered."""
+        self._app_run = None
+        self._app_task = None
+
+    def _app_ended(self) -> None:
+        """The app's run has ended as the block was left: the queued lines go,
+        and the boxes nobody else will end end."""
+        self._app_run = None
+        self._queued.clear()
+        # The UI is gone. End the boxes nobody else will end, echoing
+        # them below its last frame; a live task's box is left to it,
+        # and ended when that task ends if the task doesn't end it
+        # (_box_owner_ended).
+        self._manager.finish_owned_by(self._app_task)
+        self._app_task = None
+        self._frames.cancel()
+        self._resizes.cancel()
 
     def _app_stopped(self, run: asyncio.Future[Any]) -> None:
         """The app has stopped (Ctrl+D, exit(), the block ending): the
@@ -1749,8 +1773,11 @@ class ThinkingPromptSession:
         Raises:
             Whatever the coroutine raises, after its boxes are echoed. When
                 the caller itself is cancelled, query() raises
-                CancelledError, and an error the coroutine raises as it's
-                cancelled goes to the ``thinking_prompt`` logger.
+                CancelledError once the coroutine has unwound, and an error
+                the coroutine raises as it's cancelled goes to the
+                ``thinking_prompt`` logger. Cancelled again meanwhile, it
+                raises at once, and the coroutine stays the running query
+                until it has unwound.
             TypeError: If given something other than a coroutine (call the
                 function: query(respond(text))).
             RuntimeError: Outside ``async with session:``, or while another
@@ -1815,6 +1842,8 @@ class ThinkingPromptSession:
         self._query_mark = mark
         self._query_cancelled = False
         self._query_cancel_owed = False
+        # The query outlives this call: its end is done when it ends.
+        outlived = False
         try:
             try:
                 # wait() rather than await: the query's cancellation (Ctrl+C,
@@ -1825,15 +1854,17 @@ class ThinkingPromptSession:
                 # goes too, unless it's already going (its cleanup isn't
                 # cut short), and its boxes end once it has unwound.
                 self._cancel_query()
-                await asyncio.wait({task})
-                self._cleanup_after_handler(task, cancelled=True)
-                if not task.cancelled() and task.exception() is not None:
-                    # Its caller is going, so its error has nowhere to go:
-                    # logged, not left for asyncio's "never retrieved".
-                    logger.error(
-                        "Query raised while its caller was cancelled",
-                        exc_info=task.exception(),
-                    )
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError:
+                    # Cancelled again (a timeout, then shutdown): this task
+                    # stops waiting, and the query keeps the slot until it
+                    # has unwound, so no other query runs beside its cleanup
+                    # (Ctrl+C still reaches it).
+                    outlived = True
+                    task.add_done_callback(self._outlived_query_ended)
+                    raise
+                self._abandoned_query_ended(task)
                 raise
             if task.cancelled():
                 # Ctrl+C, or the app stopping: the query ends, the loop goes on.
@@ -1843,25 +1874,48 @@ class ThinkingPromptSession:
             self._cleanup_after_handler(task)
             return task.result()
         finally:
-            self._foreground = None
-            self._query_mark = None
-            self._query_cancelled = False
-            self._query_cancel_owed = False
-            if self._exit_after_query:
-                # The query called exit(): it has ended, so the app stops.
-                self._exit_after_query = False
-                self._exit_app()
-            if self._cancel_line_pending:
-                # One line after all the boxes the Ctrl+C ended, those of
-                # the query's sub-tasks too.
-                self._cancel_line_pending = False
-                self._display.system("Operation cancelled...")
-                self._invalidate()
-            # Always clear the cancel flag for the next query: if the query
-            # catches CancelledError and returns, or the cancel races its
-            # natural end, nothing else would, and the next outer
-            # cancellation would look like a Ctrl+C.
-            self._user_cancelled_handler = False
+            if not outlived:
+                self._query_ended()
+
+    def _abandoned_query_ended(self, task: asyncio.Task[Any]) -> None:
+        """A query its caller was cancelled out of has unwound: its boxes
+        end, and its error, with nowhere to go, is logged (not left for
+        asyncio's "never retrieved")."""
+        self._cleanup_after_handler(task, cancelled=True)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error(
+                "Query raised while its caller was cancelled",
+                exc_info=task.exception(),
+            )
+
+    def _outlived_query_ended(self, task: asyncio.Task[Any]) -> None:
+        """A query its caller stopped waiting for has unwound: what its end
+        does, now."""
+        self._abandoned_query_ended(task)
+        self._query_ended()
+
+    def _query_ended(self) -> None:
+        """The foreground query has ended: the slot is free, and what waited
+        for its end happens."""
+        self._foreground = None
+        self._query_mark = None
+        self._query_cancelled = False
+        self._query_cancel_owed = False
+        if self._exit_after_query:
+            # The query called exit(): it has ended, so the app stops.
+            self._exit_after_query = False
+            self._exit_app()
+        if self._cancel_line_pending:
+            # One line after all the boxes the Ctrl+C ended, those of
+            # the query's sub-tasks too.
+            self._cancel_line_pending = False
+            self._display.system("Operation cancelled...")
+            self._invalidate()
+        # Always clear the cancel flag for the next query: if the query
+        # catches CancelledError and returns, or the cancel races its
+        # natural end, nothing else would, and the next outer
+        # cancellation would look like a Ctrl+C.
+        self._user_cancelled_handler = False
 
     async def run_async(
         self,

@@ -64,6 +64,45 @@ class TestLifetime:
                 assert session.app.is_running
             assert not session.app.is_running
 
+    async def test_entering_again_after_entering_was_cancelled_runs_the_app(self):
+        """Cancelled as it entered, the block let go of the app before it
+        had stopped: entered again at once, the app wasn't running, and the
+        block couldn't be left."""
+        with piped_session() as (session, inp):
+
+            async def enter_and_leave() -> bool:
+                async with session:
+                    return session.app.is_running
+
+            async def retry() -> bool:
+                first = asyncio.create_task(enter_and_leave())
+                await asyncio.sleep(0)  # entering
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+                return await enter_and_leave()  # at once, in this task
+
+            assert await asyncio.wait_for(retry(), timeout=2) is True
+
+    async def test_entering_again_after_leaving_was_cancelled_runs_the_app(self):
+        """Cancelled as it waited for the app to stop, the block let go of
+        it before it had."""
+        with piped_session() as (session, inp):
+            inside = asyncio.Event()
+
+            async def enter_and_leave() -> bool:
+                async with session:
+                    inside.set()
+                    return session.app.is_running
+
+            async def retry() -> bool:
+                first = asyncio.create_task(enter_and_leave())
+                await inside.wait()  # first is leaving now: waiting for the app to stop
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+                return await enter_and_leave()  # at once, in this task
+
+            assert await asyncio.wait_for(retry(), timeout=2) is True
+
     async def test_the_welcome_prints_on_entering(self):
         with piped_session() as (session, inp):
             welcomed: list[bool] = []
@@ -711,6 +750,44 @@ class TestCancelOnce:
     blocks awaiting their cleanup, isn't cancelled again by the app stopping
     or its caller being cancelled. Each Ctrl+C cancels again: the way out
     of a cleanup that hangs."""
+
+    async def test_a_query_holds_the_slot_until_it_ends_when_its_caller_stops_waiting(self):
+        """Its caller cancelled twice (a timeout, then shutdown) stops
+        waiting for the cleanup; the session let go of the query with it,
+        and a second query ran while the first still cleaned up."""
+        started, cleaning, release, ended = (asyncio.Event() for _ in range(4))
+        seen: list[object] = []
+
+        async def work() -> None:
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+                ended.set()
+
+        with piped_session() as (session, inp):
+
+            async def body() -> None:
+                caller = asyncio.create_task(session.query(work()))
+                await started.wait()
+                caller.cancel()
+                await cleaning.wait()
+                caller.cancel()
+                await asyncio.gather(caller, return_exceptions=True)
+                with pytest.raises(RuntimeError, match="already running"):
+                    await session.query(asyncio.sleep(0))
+                release.set()
+                await ended.wait()
+                await asyncio.sleep(0)  # the query's task ends
+                seen.append(await session.query(asyncio.sleep(0, result="next")))
+
+            async def script(run: asyncio.Task[None]) -> None:
+                await finished(run)
+
+            await run_loop(session, body, script)
+        assert seen == ["next"]
 
     @staticmethod
     def _work(log: list[str], started: asyncio.Event, cleaning: asyncio.Event) -> Callable[[], Awaitable[None]]:
