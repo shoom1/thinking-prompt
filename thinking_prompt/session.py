@@ -1752,6 +1752,10 @@ class ThinkingPromptSession:
             text = self._queued.popleft()
             self._clear_hint()
             self._record_input(text)
+            # The prompt's copy of the history is from when the line was
+            # queued: reset, it reloads it (Up recalls this line), keeping
+            # the draft typed meanwhile and its cursor.
+            self._default_buffer.reset(self._default_buffer.document)
             self._invalidate()
             return text
         if self._typed_eof:

@@ -23,6 +23,8 @@ from tests.test_end_to_end import (
     done_frame,
     echoed_inputs,
     piped_session,
+    run_with,
+    settled_renders,
     screen_lines,
     wait_until,
     waiting_for_input,
@@ -1229,6 +1231,38 @@ class TestConcurrent:
 
 
 class TestQueue:
+    @pytest.mark.parametrize("draft", ["", "dra"], ids=["empty", "a draft"])
+    async def test_up_recalls_the_last_queued_line_once_it_ran(self, draft: str):
+        """A queued line goes into the input history as it runs, and the
+        prompt's copy of the history was the one from when it was queued:
+        Up recalled the line before it. A draft typed meanwhile stays, its
+        cursor where it was."""
+        ran: list[str] = []
+        release = asyncio.Event()
+
+        async def handler(text: str) -> None:
+            ran.append(text)
+            if text == "one":
+                await release.wait()
+
+        with piped_session(input_while_busy="queue") as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("one" + ENTER)
+                await wait_until(lambda: ran == ["one"])
+                inp.send_text("two" + ENTER + draft + "\x1b[D")  # and the cursor left
+                await wait_until(lambda: list(session._queued) == ["two"] and session._default_buffer.text == draft)
+                await settled_renders(session)  # the prompt has reloaded its history: without "two"
+                release.set()
+                await wait_until(lambda: ran == ["one", "two"] and waiting_for_input(session))
+                buffer = session._default_buffer
+                assert (buffer.text, buffer.cursor_position) == (draft, max(len(draft) - 1, 0))
+                await settled_renders(session)  # the prompt reloads its history as it's redrawn
+                inp.send_text(UP)
+                await wait_until(lambda: buffer.text == "two")
+
+            await run_with(session, handler, script)
+
     @staticmethod
     def _loop(session: ThinkingPromptSession, ran: list[str], started: list[str], release: asyncio.Event):
         async def respond(text: str) -> None:
