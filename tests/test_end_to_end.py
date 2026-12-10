@@ -1906,6 +1906,66 @@ class TestCtrlDInDialog:
             await run_with(session, handler, script)
 
 
+class TestTheAppsOwnKeys:
+    """The README's Stability promises two ways into the app: key bindings
+    added to session.app.key_bindings, and the input buffer by its name."""
+
+    F2 = "\x1bOQ"
+
+    async def test_a_binding_added_to_app_key_bindings_works_everywhere(self):
+        """At the prompt, while a handler runs and in a dialog, and added
+        after a dialog was shown (the first dialog swapped app.key_bindings
+        for a merged object without add())."""
+        fired: list[str] = []
+        release = asyncio.Event()
+
+        async def handler(text: str) -> None:
+            if text == "dialog":
+                await session.yes_no_dialog("Sure?", "Really?")
+            elif text == "wait":
+                await release.wait()
+
+        def bind(key: str) -> None:
+            session.app.key_bindings.add(key)(lambda event: fired.append(key))
+
+        with piped_session() as (session, inp):
+            bind("f2")
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("dialog" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(self.F2)
+                await wait_until(lambda: fired == ["f2"])
+                inp.send_text(ENTER)
+                await wait_until(lambda: waiting_for_input(session))
+                bind("c-r")  # after a dialog was shown
+                inp.send_text("\x12")
+                await wait_until(lambda: fired == ["f2", "c-r"])
+                inp.send_text("wait" + ENTER)
+                await wait_until(lambda: session._query_running())
+                inp.send_text("\x12" + self.F2)
+                await wait_until(lambda: fired == ["f2", "c-r", "c-r", "f2"])
+                release.set()
+
+            await run_with(session, handler, script)
+
+    async def test_the_input_buffer_is_found_by_its_name(self):
+        from prompt_toolkit.enums import DEFAULT_BUFFER
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                buffer = session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)
+                inp.send_text("draft")
+                await wait_until(lambda: buffer.text == "draft")
+                buffer.text = "set by the app"
+                inp.send_text(ENTER)
+                await wait_until(lambda: delivered == ["set by the app"])
+
+            delivered: list[str] = []
+            await run_with(session, delivered.append, script)
+
+
 class TestKeysTypedAsADialogOpens:
     """A dialog takes no key until it has been drawn, nor while the typing
     going on when it opened goes on: nobody answers what they haven't seen.

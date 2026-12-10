@@ -138,6 +138,22 @@ which closes the stream, and the unanswered turn stays out of `history`.
 | Ctrl+D | Exit, at an empty, idle prompt: waiting for input, with no handler running (Ctrl+C stops one first) |
 
 Rebind Ctrl+T with `expand_key=` (see [Session Options](#session-options)), to any key but the session's own: Ctrl+C, Ctrl+D and Enter.
+
+Your own keys go on `session.app.key_bindings`, a prompt_toolkit
+`KeyBindings`. They work at the prompt, while a handler runs and in a
+dialog (a dialog's own keys come first there):
+
+```python
+from prompt_toolkit.enums import DEFAULT_BUFFER
+
+@session.app.key_bindings.add("c-r")
+def insert_last_command(event):
+    buffer = event.app.layout.get_buffer_by_name(DEFAULT_BUFFER)  # the input line
+    buffer.insert_text("git status")
+```
+
+Ctrl+C, Ctrl+D and Enter bound there stop doing what the table says.
+
 An exit command such as `/exit` is your app's: end your loop on it (see
 [Your Own Loop](#your-own-loop)), or call `session.exit()` from a handler:
 the handler runs to its end, then the session stops. Called from anywhere
@@ -1059,7 +1075,17 @@ cover private names (one leading `_`), the modules inside the package
 (import from `thinking_prompt` itself), the prompt_toolkit style classes
 the style fields are applied to (`to_style_dict()` lists them), or what's
 inside `session.app`: that's prompt_toolkit's `Application`, and the
-layout the session builds in it can change in any release.
+layout the session builds in it can change in any release. Two ways in
+are covered: a key binding added to `session.app.key_bindings` works at
+the prompt, while a handler runs and in a dialog, and
+`session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` is the input line
+(see [Key Bindings](#key-bindings)).
+
+The texts the session prints and draws (hints, labels, its error lines)
+and the messages of the exceptions it raises aren't covered: match an
+exception's type, not its message. The `thinking_prompt` logger is. A
+0.5.x release doesn't raise the lowest version of a dependency or of
+Python: that comes in a new minor release, as a breaking change does.
 
 ## Upgrading from 0.4
 
@@ -1100,7 +1126,8 @@ removed:
 | `AppInfo` text that isn't a str (`version=1.0`; `name=HTML(...)` showed its repr), or a `welcome_message` that's a Rich object or formatted text itself | Strs (`version="1.0"`), and a str or a callable for `welcome_message` (`lambda: Panel(...)`; it may return formatted text now): anything else raises `ValueError` |
 | A dialog's `fields` or `buttons` that aren't a list or tuple of fields or `ButtonConfig`s, or `values=` that isn't a mapping (`values=[("k", 1)]` was ignored) | Raise `TypeError` when the dialog is made, or when it's shown for one set after |
 | `session.layout` | `session.app.layout` |
-| `session.default_buffer` | `session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` (prompt_toolkit's, `from prompt_toolkit.enums import DEFAULT_BUFFER`) |
+| `session.default_buffer` | `session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` (prompt_toolkit's, `from prompt_toolkit.enums import DEFAULT_BUFFER`; covered by [Stability](#stability)) |
+| `expand_key="c-c"`, `"c-d"` or `"enter"` (with `"c-c"`, Ctrl+C expanded a box instead of stopping the query) | Any other key: the session's own keys raise `ValueError` |
 | `StreamingContent`, `ThinkingHeader` | Drop them: write with a box's methods; the header comes from `thinking_title`, `spinner` and `spinner_position` |
 | `DEFAULT_STYLES` | `ThinkingPromptStyles.dark()`, the palette it held |
 | The default theme, the dark palette | The terminal's own colors: `theme="dark"` keeps 0.4's look, and `ThinkingPromptStyles()` is now the terminal theme (`.dark()` is the dark palette) |

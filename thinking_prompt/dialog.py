@@ -963,9 +963,24 @@ class DialogManager:
 
         self._box.install()
 
-        # Merge key bindings with existing app key bindings
+        # App-level, so they're found from any focus (before a dialog's
+        # first draw too, when its windows aren't linked to their parents
+        # yet). Added to the app's own KeyBindings: app.key_bindings stays
+        # one an app can add to (the README's Stability promises it), where
+        # a merge would have replaced it with an object without add().
         existing_kb = self._session.app.key_bindings
-        if existing_kb:
+        if isinstance(existing_kb, KeyBindings):
+            for binding in self._key_bindings.bindings:
+                existing_kb.add(
+                    *binding.keys,
+                    filter=binding.filter,
+                    eager=binding.eager,
+                    is_global=binding.is_global,
+                    save_before=binding.save_before,
+                    record_in_macro=binding.record_in_macro,
+                )(binding.handler)
+        elif existing_kb:
+            # An app set its own (a merge, say): merged with it.
             self._session.app.key_bindings = merge_key_bindings([
                 existing_kb,
                 self._key_bindings,

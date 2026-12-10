@@ -225,8 +225,11 @@ class ThinkingPromptSession:
 
     Attributes:
         app: The prompt_toolkit Application the session runs, for what the
-            session doesn't cover (e.g. app.invalidate(), or key bindings
-            through app.key_bindings). Its layout is the session's own.
+            session doesn't cover (e.g. app.invalidate()). Its layout is
+            the session's own, and can change in any release, save two
+            ways in: app.key_bindings is a KeyBindings your own keys can
+            be added to, and app.layout.get_buffer_by_name(DEFAULT_BUFFER)
+            is the input line.
 
     Example:
         app_info = AppInfo(name="MyApp", version="1.0.0")
