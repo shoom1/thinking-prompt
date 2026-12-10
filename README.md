@@ -364,10 +364,17 @@ Which lines to merge is the app's call: a queued `/clear` followed by
 
 To run queries side by side, start a task per input instead of calling
 `query()`. Each is background work: Ctrl+C at the prompt leaves it, and
-its boxes end when it does.
+its boxes end when it does. An error it raises has nowhere to go (its
+boxes end as if it had finished, and asyncio says nothing until the app
+exits), so report it:
 
 ```python
+def report(job: asyncio.Task) -> None:
+    if not job.cancelled() and job.exception() is not None:
+        session.add_error(f"Background job failed: {job.exception()!r}")
+
 job = asyncio.create_task(respond(text))   # keep a reference to it
+job.add_done_callback(report)
 ```
 
 ### Redraws

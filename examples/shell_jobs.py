@@ -48,6 +48,12 @@ async def main() -> None:
         report = session.add_success if code == 0 else session.add_error
         report(f"[{n}] {command}: exit {code}")
 
+    def report(n: int, job: asyncio.Task[None]) -> None:
+        # A job's error has nowhere else to go: its box ends as if it had
+        # finished, and asyncio says nothing until the demo exits.
+        if not job.cancelled() and job.exception() is not None:
+            session.add_error(f"[{n}] failed: {job.exception()!r}")
+
     @session.on_input
     async def handle(text: str) -> None:
         command = text.strip()
@@ -69,6 +75,7 @@ async def main() -> None:
             n = next(numbers)
             jobs[n] = asyncio.create_task(run_job(n, command))
             jobs[n].add_done_callback(lambda _: jobs.pop(n))
+            jobs[n].add_done_callback(lambda job: report(n, job))
 
     await session.run_async()
     # The jobs are the demo's to stop: stop the ones still running.
