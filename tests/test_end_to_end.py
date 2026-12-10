@@ -1949,6 +1949,35 @@ class TestTheAppsOwnKeys:
 
             await run_with(session, handler, script)
 
+    async def test_a_dialogs_own_keys_come_first_even_over_later_bindings(self):
+        """A binding added after the first dialog outranked the dialog's
+        own: an Escape the app bound at the prompt no longer closed a
+        dialog."""
+        fired: list[str] = []
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(Dialog("T", "B", [ButtonConfig("OK", result="ok")])))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("first" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ENTER)
+                await wait_until(lambda: results == ["ok"] and waiting_for_input(session))
+                session.app.key_bindings.add("escape")(lambda event: fired.append("escape"))
+                inp.send_text("second" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: results == ["ok", None], timeout=3)
+                assert fired == []
+                await wait_until(lambda: waiting_for_input(session))
+                inp.send_text(ESCAPE)  # at the prompt: the app's
+                await wait_until(lambda: fired == ["escape"], timeout=3)
+
+            await run_with(session, handler, script)
+
     async def test_the_input_buffer_is_found_by_its_name(self):
         from prompt_toolkit.enums import DEFAULT_BUFFER
 
@@ -2039,6 +2068,103 @@ class TestKeysTypedAsADialogOpens:
                 await wait_until(lambda: dialog_rendered(session))
                 inp.send_text(ENTER)
                 await wait_until(lambda: answers == [True], timeout=self.SETTLE / 2)
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_moving_keys_go_through_while_it_settles(self, placement: str):
+        """Only keys that can answer are dropped: dropped arrows left the
+        focus where it was, and the Enter after a pause answered there
+        (the user moved to No, and got Yes)."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session(dialog_placement=placement) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(RIGHT if placement == "box" else DOWN)  # to No
+                await asyncio.sleep(self.SETTLE / 3)
+                inp.send_text(ENTER)  # too soon: dropped
+                await asyncio.sleep(self.SETTLE / 3)
+                assert answers == []
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [False])
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_a_choice_moved_to_while_it_settles_is_picked(self, placement: str):
+        picks: list[Any] = []
+
+        async def handler(text: str) -> None:
+            picks.append(await session.choice_dialog("Pick", "Which?", ["alpha", "beta", "gamma"]))
+
+        with piped_session(dialog_placement=placement) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(DOWN)
+                await asyncio.sleep(self.SETTLE / 3)
+                inp.send_text(DOWN)
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text(ENTER)
+                await wait_until(lambda: picks == ["gamma"])
+
+            await run_with(session, handler, script)
+
+    async def test_typing_that_starts_before_the_first_draw_is_typing_going_on(self):
+        """A dialog opened while nobody typed took the next key after its
+        first draw, even when typing had started before it."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(self.SETTLE * 1.5)  # the user waits...
+            inp.send_text("a")  # ...then starts typing as it opens
+            time.sleep(0.05)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(" ")  # the typing goes on
+                await asyncio.sleep(self.SETTLE / 2)
+                assert answers == []
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
+    async def test_an_escape_pressed_before_it_opened_doesnt_cancel_it(self):
+        """The terminal holds a lone Escape 0.5 s, and the prompt then waits
+        for an Alt key: an Escape pressed at the prompt just before a
+        dialog opened reached the dialog and closed it, unseen."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(0.2)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await asyncio.sleep(0.05)
+                inp.send_text(ESCAPE)  # at the prompt, before the dialog
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(1.6)  # past both waits
+                assert answers == []
+                assert dialog_open(session)
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
 
             await run_with(session, handler, script)
 
@@ -2138,11 +2264,11 @@ class TestDialogEscape:
 
     @pytest.mark.parametrize("placement", ["box", "inline"])
     @pytest.mark.parametrize(
-        "keys", ["\x1bf", "\x1b[1;3C", "\x1bx"], ids=["option-right", "alt-right", "alt-x"]
+        "keys", ["\x1b[1;3C", "\x1b[1;3D", "\x1b[1;3H"], ids=["alt-right", "alt-left", "alt-home"]
     )
-    async def test_an_alt_key_doesnt_close_it(self, placement: str, keys: str):
-        """Escape and a key read together: an Alt key (Option+Right is
-        Escape f in Terminal.app), not Escape. It closed the dialog."""
+    async def test_an_alt_arrow_doesnt_close_it(self, placement: str, keys: str):
+        """xterm sends Alt+arrow as one sequence, read as Escape and the
+        arrow: an Alt key, not Escape. It closed the dialog."""
         results: list[Any] = []
 
         async def handler(text: str) -> None:
@@ -2158,6 +2284,47 @@ class TestDialogEscape:
                 assert results == [] and dialog_open(session)
                 inp.send_text(ENTER)
                 await wait_until(lambda: results == ["ok"])
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("keys", ["\x1bf", "\x1bx"], ids=["option-right", "alt-x"])
+    async def test_escape_and_a_letter_close_it(self, keys: str):
+        """Escape and a letter read together may be Alt+letter (Option+Right
+        is Escape f in Terminal.app) or Escape with typing right after it:
+        the dialog closes, the safe answer."""
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(self._dialog()))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(keys)
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
+    async def test_escape_then_typing_answers_no(self):
+        """The terminal holds a lone Escape for 0.5 s: typing in that time
+        comes with it. Read as an Alt key and ignored, the dialog stayed
+        open, and the typing's space pressed Yes."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ESCAPE)
+                await asyncio.sleep(0.15)
+                inp.send_text("no way")
+                await wait_until(lambda: answers == [False])
 
             await run_with(session, handler, script)
 

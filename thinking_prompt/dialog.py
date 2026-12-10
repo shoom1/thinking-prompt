@@ -99,6 +99,24 @@ _PASSED_KEYS = frozenset({
     Keys.Vt100MouseEvent, Keys.WindowsMouseEvent,
 })
 
+# Keys that move the cursor or the focus and answer nothing: a dialog lets
+# them through once drawn, while the typing goes on too, so the focus is
+# where the user put it when a key that answers comes after a pause.
+_MOVING_KEYS = frozenset({
+    Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
+    Keys.PageUp, Keys.PageDown, Keys.Tab, Keys.BackTab,
+})
+
+# Keys that, read with an Escape before them, make an Alt key, not typing:
+# xterm sends Alt+arrow as one sequence, read as Escape and the arrow.
+# Escape and a letter may be typing right after an Escape (the terminal
+# holds a lone Escape 0.5 s, and keys typed meanwhile come with it): that
+# stays Escape, the safe answer.
+_ALT_KEYS = frozenset({
+    Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
+    Keys.PageUp, Keys.PageDown, Keys.Delete, Keys.Insert,
+})
+
 # How long prompt_toolkit waits, after a key that starts a longer binding,
 # for the rest (its timeoutlen) while a dialog is open. Escape starts the
 # Alt keys: at its usual 1 s, Escape ended an edit 1.5 s after it was
@@ -802,6 +820,7 @@ class DialogManager:
         # The app's own timeoutlen, put back when the dialog closes.
         self._app_timeoutlen = 0.0
         self._injected = False
+        self._merged = False  # the dialogs' bindings merged with an app's own
         self._box = BoxPresenter(session)
         self._inline = InlinePresenter()
 
@@ -825,16 +844,11 @@ class DialogManager:
         on a widget, past its first and last lines: ScrollRegion.scrolls_past)."""
         kb = KeyBindings()
 
-        # Eager: it outranks every other binding, the dialog's own included.
-        @kb.add(Keys.Any, filter=Condition(self._keys_held), eager=True)
-        def hold(event: Any) -> None:
-            """A key typed at a dialog that isn't settled yet: dropped."""
-
         @kb.add("escape", Keys.Any, filter=Condition(self._alt_key))
         def alt_key(event: Any) -> None:
-            """Alt+key (Escape and a key read together; Option+Right is
-            Escape f in Terminal.app) where nothing binds it: ignored, not
-            read as Escape and a key (Escape closed the dialog)."""
+            """Alt+arrow (Escape and an arrow read together, as xterm sends
+            it) where nothing binds it: ignored, not read as Escape and an
+            arrow (Escape closed the dialog)."""
 
         @kb.add("escape", filter=Condition(lambda: self._visible))
         def handle_escape(event: Any) -> None:
@@ -922,29 +936,49 @@ class DialogManager:
 
     def _keys_held(self) -> bool:
         """Whether the key being read is dropped: a dialog is open that
-        hasn't been drawn yet, or the typing going on when it opened goes
-        on (no gap of _SETTLE_SECONDS yet). Ctrl+C and what isn't typing
-        (_PASSED_KEYS) go through."""
+        hasn't been drawn yet (any key: it's typing going on, too), or the
+        typing going on when it opened goes on (no gap of _SETTLE_SECONDS
+        yet) and the key can answer it (moving keys go through). Ctrl+C
+        and what isn't typing (_PASSED_KEYS) go through."""
         if not self._visible:
             return False
         keys = self._session.app.key_processor.key_buffer
         if any(press.key in _PASSED_KEYS for press in keys):
             return False
         if not self._drawn:
+            self._typed_on = True
             return True
-        if self._typed_on and self._session._since_last_key() < _SETTLE_SECONDS:
-            return True
-        self._typed_on = False  # a pause: the dialog takes keys from now on
-        return False
+        if not self._typed_on:
+            return False
+        if self._session._since_last_key() >= _SETTLE_SECONDS:
+            self._typed_on = False  # a pause: the dialog takes keys from now on
+            return False
+        return not all(press.key in _MOVING_KEYS for press in keys)
 
     def _alt_key(self) -> bool:
-        """Whether the keys being read are an Alt key: Escape and a key read
-        with it, a dialog open. Escape twice is Escape (each one closes),
-        and Escape then Ctrl+C is Ctrl+C."""
+        """Whether the keys being read are an Alt+arrow: Escape and a key
+        that can't be typing (_ALT_KEYS) read with it, a dialog open.
+        Escape alone (the start of one, waiting for the rest) counts, so
+        the arrow can come."""
         if not self._visible:
             return False
         keys = self._session.app.key_processor.key_buffer
-        return len(keys) < 2 or keys[1].key not in _PASSED_KEYS | {Keys.Escape}
+        return len(keys) < 2 or keys[1].key in _ALT_KEYS
+
+    def _drop_pending_keys(self) -> None:
+        """Keys pressed before the dialog existed aren't for it: drop the
+        ones still on their way. The terminal holds a lone Escape 0.5 s,
+        and the prompt then waits for the key of an Alt key: an Escape
+        pressed at the prompt just before closed the dialog. Replies to
+        the renderer's cursor requests go on."""
+        app = self._session.app
+        processor = app.key_processor
+        pending = app.input.flush_keys()
+        processor.key_buffer.clear()  # the processor's own list: cleared in place
+        replies = [press for press in pending if press.key == Keys.CPRResponse]
+        if replies:
+            processor.feed_multiple(replies)
+            processor.process_keys()
 
     def _key_pressed(self, key_processor: Any) -> None:
         """After each key: unless it scrolled the body past the cursor
@@ -954,24 +988,21 @@ class DialogManager:
         if region is not None:
             region.settle()
 
-    def _inject_float_container(self) -> None:
-        """Install the session's float layer (box dialogs, and any open
-        dialog's own floats such as a dropdown's menu) and the Escape
-        binding (one-time)."""
-        if self._injected:
-            return
-
-        self._box.install()
-
-        # App-level, so they're found from any focus (before a dialog's
-        # first draw too, when its windows aren't linked to their parents
-        # yet). Added to the app's own KeyBindings: app.key_bindings stays
-        # one an app can add to (the README's Stability promises it), where
-        # a merge would have replaced it with an object without add().
-        existing_kb = self._session.app.key_bindings
-        if isinstance(existing_kb, KeyBindings):
+    def _put_key_bindings_last(self) -> None:
+        """Put the dialogs' bindings last among the app's own, at each show:
+        of two bindings for one key the later wins, so a dialog's keys come
+        before ones the app added since (an Escape it bound at the prompt
+        no longer closed a dialog). App-level, so they're found from any
+        focus: a box dialog's frame is modal, and container bindings
+        outside it aren't. app.key_bindings stays a KeyBindings an app can
+        add to (the README's Stability promises it); one an app replaced
+        with something else is merged with them, once."""
+        app_kb = self._session.app.key_bindings
+        if isinstance(app_kb, KeyBindings):
             for binding in self._key_bindings.bindings:
-                existing_kb.add(
+                if any(b.handler is binding.handler for b in app_kb.bindings):
+                    app_kb.remove(binding.handler)
+                app_kb.add(
                     *binding.keys,
                     filter=binding.filter,
                     eager=binding.eager,
@@ -979,14 +1010,19 @@ class DialogManager:
                     save_before=binding.save_before,
                     record_in_macro=binding.record_in_macro,
                 )(binding.handler)
-        elif existing_kb:
-            # An app set its own (a merge, say): merged with it.
-            self._session.app.key_bindings = merge_key_bindings([
-                existing_kb,
-                self._key_bindings,
-            ])
-        else:
+        elif app_kb is None:
             self._session.app.key_bindings = self._key_bindings
+        elif not self._merged:
+            self._session.app.key_bindings = merge_key_bindings([app_kb, self._key_bindings])
+            self._merged = True
+
+    def _inject_float_container(self) -> None:
+        """Install the session's float layer (box dialogs, and any open
+        dialog's own floats such as a dropdown's menu), once."""
+        if self._injected:
+            return
+
+        self._box.install()
 
         self._injected = True
 
@@ -1080,6 +1116,7 @@ class DialogManager:
             )
 
         self._inject_float_container()
+        self._put_key_bindings_last()
 
         # Everything after claiming the slot runs under the finally below:
         # if building or focusing the dialog raises (a bug in a custom
@@ -1104,6 +1141,7 @@ class DialogManager:
             self._session.app.timeoutlen = _DIALOG_TIMEOUTLEN
             self._drawn = False
             self._typed_on = self._session._since_last_key() < _SETTLE_SECONDS
+            self._drop_pending_keys()
             key_processor = self._session.app.key_processor
             key_processor.after_key_press += self._key_pressed
             self._session.app.after_render += self._settle_scrollbars

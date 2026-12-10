@@ -53,6 +53,7 @@ from prompt_toolkit.history import History, InMemoryHistory
 from prompt_toolkit.input import Input
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_processor import KeyPressEvent
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import AnyContainer, ConditionalContainer, DynamicContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.dimension import Dimension
@@ -599,6 +600,10 @@ class ThinkingPromptSession:
             if self._echo_input:
                 self._display.user_input(self._get_prompt_string(), text)
 
+    def _dialog_keys_held(self) -> bool:
+        """Whether an open dialog drops the key being read."""
+        return self._dialog_manager is not None and self._dialog_manager._keys_held()
+
     def _since_last_key(self) -> float:
         """Seconds since the last key was processed (a dialog that opens
         as the user types holds its keys: DialogManager._keys_held)."""
@@ -905,6 +910,15 @@ class ThinkingPromptSession:
             text = self._queued.pop()
             self._default_buffer.document = Document(text, len(text))
             self._invalidate()
+
+        # A dialog that isn't settled drops the keys that reach it
+        # (DialogManager._keys_held). Among the app's own bindings, so it's
+        # found before a dialog's first draw too, when its windows aren't
+        # linked to their parents yet; eager, so it outranks the bindings
+        # of the keys it drops.
+        @kb.add(Keys.Any, filter=Condition(self._dialog_keys_held), eager=True)
+        def hold(event: KeyPressEvent) -> None:
+            """A key typed at a dialog that isn't settled yet: dropped."""
 
         # Expand/collapse — toggle all via manager
         @kb.add(self._expand_key, filter=Condition(self._manager.can_toggle))
