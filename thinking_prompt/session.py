@@ -801,6 +801,9 @@ class ThinkingPromptSession:
         )
         # Every resize redraws: each draw tells _resizes the terminal's size.
         app.before_render += lambda sender: self._resizes.seen(sender.output.get_size())
+        # A frame reads each box's text once (ThinkingBoxControl.hold_text).
+        app.before_render += lambda sender: self._manager.hold_texts(True)
+        app.after_render += lambda sender: self._manager.hold_texts(False)
         return app
 
     def _create_key_bindings(self) -> KeyBindings:

@@ -493,6 +493,10 @@ class ThinkingBoxControl(FormattedTextControl):
         self._content_format: ContentFormat = content_format
         # A raising get_text is logged once, not on every redraw.
         self._callback_failed = False
+        # The text a frame reads, read once (see hold_text): None outside a
+        # frame, and in one until it's first read.
+        self._in_frame = False
+        self._frame_text: str | None = None
         self._parsed = _ParsedLines(style)
         self._lock = threading.RLock()
 
@@ -668,10 +672,28 @@ class ThinkingBoxControl(FormattedTextControl):
             out.extend(line)
         return FormattedText(out)
 
+    def hold_text(self, held: bool) -> None:
+        """While a frame is drawn (held), the text is read once, at its
+        first use: the frame's height, rows and lines come from one text.
+        Read at each use, text a thread wrote faster than it's parsed was
+        found longer each time, and the frame didn't end while it wrote.
+        Outside a frame, each read reads it again."""
+        self._in_frame = held
+        self._frame_text = None
+
     @property
     def content(self) -> str:
         """The text to draw ("" if get_text raises or returns something
-        that isn't a str; logged once per box)."""
+        that isn't a str; logged once per box). Within a frame, the one
+        read at its start (see hold_text)."""
+        if not self._in_frame:
+            return self._read_text()
+        if self._frame_text is None:
+            self._frame_text = self._read_text()
+        return self._frame_text
+
+    def _read_text(self) -> str:
+        """get_text(), checked."""
         try:
             text = self._get_text()
             if not isinstance(text, str):

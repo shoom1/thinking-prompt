@@ -919,6 +919,44 @@ def first_line_shown(session: ThinkingPromptSession) -> int | None:
     return shown[0] if shown else None
 
 
+class TestABoxsTextIsReadOncePerFrame:
+    """A frame reads each box's text once: its height, its rows and its
+    lines all come from that one read. Read at every step, a box a thread
+    wrote to faster than an "ansi" box parses found more text each time,
+    so the frame didn't end until the writer stopped (3.7 s for 10 MB of
+    colored output, Ctrl+C unanswered); a content callback ran seven times
+    a frame."""
+
+    async def test_a_content_callback_runs_once_a_frame(self):
+        calls: dict[int, int] = {}
+
+        def lines() -> str:
+            frame = session.app.render_counter
+            calls[frame] = calls.get(frame, 0) + 1
+            return "\n".join(f"line {i}" for i in range(frame % 7 + 3))
+
+        with piped_session(rows=30) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                session.start_thinking(lines, title="Polled")
+                await wait_until(lambda: len(calls) >= 4)
+                assert max(calls.values()) == 1, calls
+
+            await run_with(session, lambda text: None, script)
+
+    async def test_text_written_during_a_frame_shows_in_the_next(self):
+        with piped_session(rows=30) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                box = session.start_thinking(title="Streaming")
+                box.append("first\n")
+                await wait_until(lambda: on_screen(session, "first"))
+                box.append("second\n")
+                await wait_until(lambda: on_screen(session, "second"))
+
+            await run_with(session, lambda text: None, script)
+
+
 class TestRedraws:
     """The screen is redrawn when something changes or animates, never on
     a fixed timer."""
