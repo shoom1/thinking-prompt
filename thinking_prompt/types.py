@@ -4,9 +4,8 @@ package's signatures use.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from typing import (
-    Any,
     Literal,
     cast,
 )
@@ -117,5 +116,6 @@ def check_placement(value: object, *, name: str = "placement", optional: bool = 
 ContentCallback = Callable[[], str]
 
 # Handles one line of submitted input: a function, or an async function
-# (the session runs its coroutine as a task that Ctrl+C can cancel).
-InputHandler = Callable[[str], None] | Callable[[str], Coroutine[Any, Any, None]]
+# (the session runs its coroutine as a task that Ctrl+C can cancel). What
+# either returns is ignored.
+InputHandler = Callable[[str], object]

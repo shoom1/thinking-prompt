@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 _CALLS = '''
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Literal
 
 from prompt_toolkit.formatted_text import ANSI, HTML, FormattedText
@@ -26,6 +26,21 @@ class TupleButtons(Dialog):
 
 def confirm() -> bool:
     return True
+
+
+def handled(text: str) -> int:  # a handler that returns something
+    return len(text)
+
+
+async def answered(text: str) -> str:
+    return text
+
+
+async def respond(text: str) -> None:
+    pass
+
+
+typed: Callable[[str], Awaitable[None]] = respond
 
 
 async def main(session: ThinkingPromptSession) -> None:
@@ -46,6 +61,9 @@ async def main(session: ThinkingPromptSession) -> None:
     ChecklistField("k", "Level", options=levels, default=levels[:1])
     await session.choice_dialog("Pick", "one", levels)
     Spinner(levels)
+    session.on_input(handled)
+    await session.run_async(answered)
+    await session.run_async(typed)
     await session.yes_no_dialog("Run?", 5)  # refused
     ButtonConfig("OK", handler=5)  # refused
 '''
