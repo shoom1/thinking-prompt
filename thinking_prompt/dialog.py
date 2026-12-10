@@ -99,6 +99,13 @@ _PASSED_KEYS = frozenset({
     Keys.Vt100MouseEvent, Keys.WindowsMouseEvent,
 })
 
+# How long prompt_toolkit waits, after a key that starts a longer binding,
+# for the rest (its timeoutlen) while a dialog is open. Escape starts the
+# Alt keys: at its usual 1 s, Escape ended an edit 1.5 s after it was
+# pressed (the input's own 0.5 s to tell Escape from an escape sequence
+# comes first, and stays).
+_DIALOG_TIMEOUTLEN = 0.05
+
 
 @dataclass(frozen=True)
 class ButtonConfig:
@@ -782,6 +789,8 @@ class DialogManager:
         # opened goes on (see _keys_held).
         self._drawn = False
         self._typed_on = False
+        # The app's own timeoutlen, put back when the dialog closes.
+        self._app_timeoutlen = 0.0
         self._injected = False
         self._box = BoxPresenter(session)
         self._inline = InlinePresenter()
@@ -810,6 +819,12 @@ class DialogManager:
         @kb.add(Keys.Any, filter=Condition(self._keys_held), eager=True)
         def hold(event: Any) -> None:
             """A key typed at a dialog that isn't settled yet: dropped."""
+
+        @kb.add("escape", Keys.Any, filter=Condition(self._alt_key))
+        def alt_key(event: Any) -> None:
+            """Alt+key (Escape and a key read together; Option+Right is
+            Escape f in Terminal.app) where nothing binds it: ignored, not
+            read as Escape and a key (Escape closed the dialog)."""
 
         @kb.add("escape", filter=Condition(lambda: self._visible))
         def handle_escape(event: Any) -> None:
@@ -911,6 +926,15 @@ class DialogManager:
             return True
         self._typed_on = False  # a pause: the dialog takes keys from now on
         return False
+
+    def _alt_key(self) -> bool:
+        """Whether the keys being read are an Alt key: Escape and a key read
+        with it, a dialog open. Escape twice is Escape (each one closes),
+        and Escape then Ctrl+C is Ctrl+C."""
+        if not self._visible:
+            return False
+        keys = self._session.app.key_processor.key_buffer
+        return len(keys) < 2 or keys[1].key not in _PASSED_KEYS | {Keys.Escape}
 
     def _key_pressed(self, key_processor: Any) -> None:
         """After each key: unless it scrolled the body past the cursor
@@ -1051,6 +1075,8 @@ class DialogManager:
                 target = self._inline.open(dialog, self._box.root).focus
 
             self._visible = True
+            self._app_timeoutlen = self._session.app.timeoutlen
+            self._session.app.timeoutlen = _DIALOG_TIMEOUTLEN
             self._drawn = False
             self._typed_on = self._session._since_last_key() < _SETTLE_SECONDS
             key_processor = self._session.app.key_processor
@@ -1088,6 +1114,8 @@ class DialogManager:
             # (Removing a handler that was never added does nothing.)
             self._session.app.key_processor.after_key_press -= self._key_pressed
             self._session.app.after_render -= self._settle_scrollbars
+            if self._visible:
+                self._session.app.timeoutlen = self._app_timeoutlen
             self._visible = False
             self._current_dialog = None
             dialog._end_opening()

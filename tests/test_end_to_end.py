@@ -1985,6 +1985,76 @@ class TestDialogEscape:
 
             await run_with(session, handler, script)
 
+    async def test_escape_ends_a_text_edit_in_about_half_a_second(self):
+        """prompt_toolkit waited 1 s for an Alt key after Escape, on top of
+        the 0.5 s it takes to tell Escape from an escape sequence: an edit
+        ended 1.5 s after Escape, and a second Escape meanwhile dropped it
+        and closed the dialog, the whole form with it."""
+        dialog = Dialog("Login", fields=[TextField("user", "Username")])
+
+        async def handler(text: str) -> None:
+            await session.show_dialog(dialog)
+
+        with piped_session() as (session, inp):
+            usual = session.app.timeoutlen
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ENTER + "bob")
+                await wait_until(lambda: dialog._is_editing())
+                started = time.monotonic()
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: not dialog._is_editing(), timeout=2)
+                assert time.monotonic() - started < 0.9
+                assert dialog_open(session)
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: not dialog_open(session))
+                assert session.app.timeoutlen == usual  # the prompt's Alt keys as before
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    @pytest.mark.parametrize(
+        "keys", ["\x1bf", "\x1b[1;3C", "\x1bx"], ids=["option-right", "alt-right", "alt-x"]
+    )
+    async def test_an_alt_key_doesnt_close_it(self, placement: str, keys: str):
+        """Escape and a key read together: an Alt key (Option+Right is
+        Escape f in Terminal.app), not Escape. It closed the dialog."""
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(self._dialog(placement=placement)))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(keys)
+                await asyncio.sleep(0.3)
+                assert results == [] and dialog_open(session)
+                inp.send_text(ENTER)
+                await wait_until(lambda: results == ["ok"])
+
+            await run_with(session, handler, script)
+
+    async def test_escape_twice_closes_it(self):
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(self._dialog()))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ESCAPE + ESCAPE)
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
 
 class TestDialogsEndToEnd:
     """Dialogs driven with real keys on a running session."""
