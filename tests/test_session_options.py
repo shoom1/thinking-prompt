@@ -183,7 +183,7 @@ class TestOptionChecks:
         with pytest.raises(ValueError, match=message):
             ThinkingPromptSession(expand_key=key)
 
-    @pytest.mark.parametrize("key", ["c-c", "c-d", "enter", "c-m"])
+    @pytest.mark.parametrize("key", ["c-c", "c-d", "enter", "c-m", "c-j", "<any>"])
     def test_expand_key_isnt_one_of_the_sessions_own_keys(self, key):
         """With expand_key="c-c", Ctrl+C expanded an overflowing box instead
         of stopping the query, the status bar still saying it stops it."""

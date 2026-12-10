@@ -82,9 +82,12 @@ def check_key(name: str, value: object) -> None:
     raise ValueError(f'{name} must be a key such as "c-t", got {value!r}')
 
 
-# The session's own keys: Ctrl+C stops, Ctrl+D exits, Enter submits (and
-# Enter is Ctrl+M). Bound to something else, they'd stop doing that.
-_SESSION_KEYS = frozenset({Keys.ControlC, Keys.SIGINT, Keys.ControlD, Keys.ControlM})
+# The session's own keys: Ctrl+C stops, Ctrl+D exits, Enter submits (Enter
+# is Ctrl+M, and Ctrl+J for a terminal that sends a newline for it). Bound
+# to something else, they'd stop doing that; <any> would take them all.
+_SESSION_KEYS = frozenset({
+    Keys.ControlC, Keys.SIGINT, Keys.ControlD, Keys.ControlM, Keys.ControlJ, Keys.Any,
+})
 
 
 def check_expand_key(value: object) -> None:
