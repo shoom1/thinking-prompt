@@ -1673,7 +1673,9 @@ class ThinkingPromptSession:
             if not (run.done() or self.app.is_done):
                 # What the block printed last goes above the app's last
                 # frame, as every print does: the prints queued run first.
-                await run_in_terminal(lambda: None)
+                # Shielded: cancelled, prompt_toolkit's chain of terminal
+                # jobs broke, and the app's exit waited for it forever.
+                await asyncio.shield(run_in_terminal(lambda: None))
         finally:
             self._exit_app()
             await self._until_stopped(run, self._app_ended)
@@ -1688,14 +1690,17 @@ class ThinkingPromptSession:
         of it). Let go of sooner, a block entered again at once started the
         app while the old run still stopped, and its cleanup undid the new
         one. The wait goes on through a cancellation, raised once the run
-        has ended: prompt_toolkit stops in a few loop turns. (A query's
-        cleanup is the app's own code, and can take any time: see
-        _run_query.)"""
+        has ended: prompt_toolkit stops in a few loop turns, once its
+        terminal jobs are done. Cancelled again, it stops waiting (the way
+        out if the app never stops), and ``ended`` runs when the run ends."""
         cancelled: asyncio.CancelledError | None = None
         while not run.done():
             try:
                 await asyncio.wait({run})
             except asyncio.CancelledError as exc:
+                if cancelled is not None:
+                    run.add_done_callback(lambda _run: ended())
+                    raise
                 cancelled = exc
         ended()
         if cancelled is not None:
@@ -1792,7 +1797,7 @@ class ThinkingPromptSession:
             # to its end). The typed lines' prints go first: the app's
             # last frame is drawn when it stops.
             self._typed_eof = False
-            await run_in_terminal(lambda: None)
+            await asyncio.shield(run_in_terminal(lambda: None))  # see __aexit__
             self.exit()
             raise EOFError
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()

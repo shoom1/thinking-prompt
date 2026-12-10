@@ -88,6 +88,35 @@ class TestLifetime:
         text = output.text()
         assert text.rindex("Goodbye") < text.rindex("────"), text[-400:]
 
+    async def test_cancelled_while_its_last_prints_wait_it_still_leaves(self):
+        """Leaving lets the block's last prints run first (run_in_terminal).
+        Cancelled while one waited for the terminal (an earlier print's
+        cursor reply, over ssh), the cancel broke prompt_toolkit's chain of
+        terminal jobs, the app's exit waited for it forever, and the wait
+        for the app to stop took every later cancel: SIGKILL only."""
+        from prompt_toolkit.application import in_terminal
+
+        with piped_session() as (session, inp):
+
+            async def slow_terminal_job() -> None:
+                async with in_terminal():
+                    await asyncio.sleep(0.3)
+
+            async def block() -> None:
+                async with session:
+                    await asyncio.sleep(0.05)
+                    asyncio.ensure_future(slow_terminal_job())
+                    await asyncio.sleep(0)
+                    session.add_system("bye")
+
+            task = asyncio.ensure_future(block())
+            await asyncio.sleep(0.15)  # leaving, its flush waiting for the job
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=2)
+            assert done
+            assert not session.app.is_running
+            assert session._app_run is None
+
     async def test_each_block_starts_with_an_empty_prompt(self):
         """A draft left at the prompt when a block ended was there when the
         next one started: typing on gave "half a thoughthello". (Lines
