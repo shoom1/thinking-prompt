@@ -689,6 +689,11 @@ Escape closes any dialog and returns `None` (or the dialog's
 `escapable=False` to `Dialog(...)`, or set `escapable = False` on a
 subclass.
 
+Nobody answers a dialog they haven't seen: it takes no keys until it has
+been drawn, nor while typing that was going on when it opened goes on
+(keys under 0.4 s apart). A sentence typed on as an approval opens doesn't
+press its buttons; the first key after a pause does.
+
 A `Dialog` has no buttons unless you give it some, and it needs something
 to take keyboard focus: at least one button, fields, or a focusable body (e.g. a
 `TextArea`, closed with Escape). Otherwise `show_dialog()` raises
