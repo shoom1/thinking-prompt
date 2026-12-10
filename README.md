@@ -638,7 +638,12 @@ result = await session.show_dialog(Dialog(
 
 A button either returns a fixed `result` or runs a `handler`, which decides
 what happens: `set_result(...)` or `cancel()` closes the dialog, doing
-nothing keeps it open (e.g. while input is invalid). For a form, give the
+nothing keeps it open (e.g. while input is invalid). A handler runs once
+per show, and `set_result()` answers the show that's open when it's called:
+work a button starts in a task (a slow check) that can finish after the
+dialog closed would answer its next show, so make that a new `Dialog` each
+time. One show at a time, too: a dialog open in one session can't be shown
+in another. For a form, give the
 dialog `fields` and read what they hold with `dialog.values`; for other
 content, pass any prompt_toolkit container as `body`, or subclass `Dialog`
 and override `build_body()` / `get_buttons()`:

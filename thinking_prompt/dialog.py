@@ -449,7 +449,10 @@ class Dialog:
         Set the dialog result and close the dialog.
 
         Call this from button handlers to close the dialog
-        and return a value.
+        and return a value. It answers the show that's open when it's
+        called (none: it does nothing): work that can finish after the
+        dialog closed (a check a button starts in a task) would answer
+        its next show, so give that work a new Dialog each time.
 
         Args:
             value: The value to return from show_dialog().
@@ -506,10 +509,17 @@ class Dialog:
         an error line; the dialog stays open and the session keeps running.
         """
         handler = cfg.handler
-        if handler is None:
-            return lambda: self.set_result(cfg.result)
+        # The opening this button belongs to: once its result is set, a
+        # press read before the dialog came down (two Enters in one read)
+        # does nothing; the handler doesn't run again.
+        opening = self._result_future
 
         def click() -> None:
+            if opening is not None and opening.done():
+                return
+            if handler is None:
+                self.set_result(cfg.result)
+                return
             try:
                 result = handler()
                 if inspect.isawaitable(result):
@@ -526,6 +536,17 @@ class Dialog:
                     self._manager._session.add_error(f"Dialog button error: {detail}")
 
         return click
+
+    def _is_open(self) -> bool:
+        """An opening is under way (in any session): its result isn't set."""
+        return self._result_future is not None and not self._result_future.done()
+
+    def _end_opening(self) -> None:
+        """The opening is over (answered, failed or abandoned): a result
+        set from now on answers nothing."""
+        if self._result_future is not None and not self._result_future.done():
+            self._result_future.cancel()
+        self._manager = None
 
     def _prepare(self, manager: DialogManager, placement: Placement = "box") -> asyncio.Future:
         """Prepare the dialog for showing (called by DialogManager): the
@@ -1001,6 +1022,13 @@ class DialogManager:
                 "it to close before showing another one (tasks that may "
                 "ask at the same moment can share an asyncio.Lock)."
             )
+        if dialog._is_open():
+            # Its result belongs to one opening: shown twice at once (on two
+            # sessions), a press in one would answer the other.
+            raise RuntimeError(
+                "This dialog is already open (in another session): one "
+                "opening at a time. Show a Dialog of its own there."
+            )
 
         self._inject_float_container()
 
@@ -1062,6 +1090,7 @@ class DialogManager:
             self._session.app.after_render -= self._settle_scrollbars
             self._visible = False
             self._current_dialog = None
+            dialog._end_opening()
             self._box.close()
             self._inline.close()
             self._session.app.layout.focus(self._session._default_buffer)

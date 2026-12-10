@@ -2693,6 +2693,76 @@ class TestDialogRegrown:
             await run_with(session, handler, script)
 
 
+class TestOneOpeningAtATime:
+    """A dialog answers once per opening, and opens in one place at a time."""
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_two_enters_in_one_read_run_the_handler_once(self, placement: str):
+        """The first Enter sets the result; the second, read before the
+        dialog is taken down, clicked again: the Save ran twice."""
+        saves: list[str] = []
+        results: list[Any] = []
+        dialog = Dialog("Save settings?", placement=placement)
+
+        def save() -> None:
+            saves.append("saved")
+            dialog.set_result("saved")
+
+        dialog.buttons = [ButtonConfig("Save", handler=save)]
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ENTER + ENTER)
+                await wait_until(lambda: results == ["saved"])
+                await asyncio.sleep(0.05)
+                assert saves == ["saved"]
+
+            await run_with(session, handler, script)
+
+    async def test_a_dialog_open_in_one_session_is_refused_in_another(self):
+        """Its result belongs to one opening: shown on two sessions at
+        once, a press in one answered the other, and the first waited on."""
+        shared = Dialog("Confirm", "Sure?", [ButtonConfig("Yes", result=True)])
+        sessions: dict[str, tuple[ThinkingPromptSession, PipeInput]] = {}
+        results: dict[str, Any] = {}
+
+        async def one(name: str) -> None:
+            with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+                session = ThinkingPromptSession()
+                sessions[name] = (session, inp)
+
+                async def handler(text: str) -> None:
+                    try:
+                        results[name] = await session.show_dialog(shared)
+                    except RuntimeError as exc:
+                        results[name] = str(exc)
+
+                await session.run_async(handler)
+
+        tasks = [asyncio.create_task(one("A")), asyncio.create_task(one("B"))]
+        try:
+            await wait_until(lambda: len(sessions) == 2 and all(waiting_for_input(s) for s, _ in sessions.values()))
+            (a, a_keys), (b, b_keys) = sessions["A"], sessions["B"]
+            a_keys.send_text("go" + ENTER)
+            await wait_until(lambda: dialog_rendered(a))
+            b_keys.send_text("go" + ENTER)
+            await wait_until(lambda: "B" in results)
+            assert "already open" in results["B"]
+            assert not dialog_open(b)
+            a_keys.send_text(ENTER)
+            await wait_until(lambda: results.get("A") is True)
+        finally:
+            for session, _ in sessions.values():
+                session.exit()
+            await asyncio.wait_for(asyncio.gather(*tasks), timeout=2)
+
+
 class TestDialogLifetime:
     """A dialog lives only as long as the app that can answer it."""
 
