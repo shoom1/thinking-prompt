@@ -47,6 +47,26 @@ def _get_ctrl_d_binding(session: ThinkingPromptSession):
     raise AssertionError("Ctrl+D binding not registered")
 
 
+class TestRun:
+    """session.run(), the synchronous run_async()."""
+
+    def test_it_runs_the_handler_until_ctrl_d(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        delivered: list[str] = []
+        with create_pipe_input() as inp, create_app_session(input=inp, output=DummyOutput()):
+            session = ThinkingPromptSession()
+            inp.send_text("one\rtwo\r\x04")  # typed before it starts
+            session.run(delivered.append)
+        assert delivered == ["one", "two"]
+
+    def test_without_a_handler_it_raises_value_error(self):
+        with pytest.raises(ValueError, match="No handler provided"):
+            ThinkingPromptSession().run()
+
+
 class TestRunHandler:
     """_run_handler is the cancellable wrapper around a user input handler."""
 
