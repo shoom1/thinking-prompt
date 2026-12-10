@@ -2199,11 +2199,14 @@ class ThinkingPromptSession:
         the session is showing.
 
         Raises:
-            ValueError: If it's none of those. The status is kept as it was.
+            ValueError: If it's none of those. The status is kept as it was,
+                as it is when a Rich renderable raises as it's rendered.
         """
         _check_shown_text("status_text", value, rich=True)
+        # Rendered before either is stored: what it reads back is what's drawn.
+        shown = self._display.to_ansi(value) if _is_rich_renderable(value) else value
         self._status_set = value
-        self._status_text = self._display.to_ansi(value) if _is_rich_renderable(value) else value
+        self._status_text = shown
         self._hint = None
         self._invalidate()
 
