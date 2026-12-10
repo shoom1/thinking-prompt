@@ -8,9 +8,11 @@ from collections.abc import Callable, Coroutine
 from typing import (
     Any,
     Literal,
+    cast,
 )
 
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
 
 # =============================================================================
 # Type Aliases
@@ -79,6 +81,24 @@ def check_key(name: str, value: object) -> None:
         except ValueError:
             pass
     raise ValueError(f'{name} must be a key such as "c-t", got {value!r}')
+
+
+# The session's own keys: Ctrl+C stops, Ctrl+D exits, Enter submits (and
+# Enter is Ctrl+M). Bound to something else, they'd stop doing that.
+_SESSION_KEYS = frozenset({Keys.ControlC, Keys.SIGINT, Keys.ControlD, Keys.ControlM})
+
+
+def check_expand_key(value: object) -> None:
+    """Raise ValueError unless ``value`` names a key prompt_toolkit binds
+    that isn't one of the session's own (Ctrl+C, Ctrl+D, Enter)."""
+    check_key("expand_key", value)
+    bindings = KeyBindings()
+    bindings.add(cast(str, value))(lambda event: None)
+    if bindings.bindings[0].keys[0] in _SESSION_KEYS:
+        raise ValueError(
+            f"expand_key can't be {value!r}: Ctrl+C, Ctrl+D and Enter are "
+            "the session's own keys (stop, exit, submit)"
+        )
 
 
 def check_input_while_busy(value: object) -> None:

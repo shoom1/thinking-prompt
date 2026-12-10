@@ -74,9 +74,9 @@ from .types import (
     Placement,
     check_choice,
     check_count,
+    check_expand_key,
     check_flag,
     check_input_while_busy,
-    check_key,
     check_placement,
     check_text,
 )
@@ -303,7 +303,8 @@ class ThinkingPromptSession:
             status_text: Text to display in status bar: plain or formatted
                 text, or a Rich renderable (see the status_text property).
             expand_key: Expands/collapses thinking boxes.
-                Default: "c-t" (Ctrl+T).
+                Default: "c-t" (Ctrl+T). Not Ctrl+C, Ctrl+D or Enter: the
+                session's own keys.
             thinking_max_lines: The rows a box shows collapsed, below its title,
                 unless the box sets its own ``max_lines``. 0: its title line
                 only, a processing indicator.
@@ -347,7 +348,8 @@ class ThinkingPromptSession:
                 input_while_busy 'refuse' or 'queue'; a flag
                 (thinking_echo, thinking_border, echo_input,
                 enable_status_bar, complete_while_typing) isn't True or
-                False; expand_key isn't a key prompt_toolkit knows;
+                False; expand_key isn't a key prompt_toolkit knows, or is
+                Ctrl+C, Ctrl+D or Enter;
                 thinking_title isn't a str; message or status_text isn't
                 text (a str, formatted text or a callable returning it; for
                 status_text a Rich renderable too); or theme= names an
@@ -362,7 +364,7 @@ class ThinkingPromptSession:
             ("complete_while_typing", complete_while_typing),
         ):
             check_flag(name, flag)
-        check_key("expand_key", expand_key)
+        check_expand_key(expand_key)
         check_count("thinking_max_lines", thinking_max_lines, 0)
         check_count("transcript_limit", transcript_limit, 0, optional=True)
         check_count("completions_menu_height", completions_menu_height, 1)

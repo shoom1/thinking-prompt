@@ -137,7 +137,7 @@ which closes the stream, and the unanswered turn stays out of `history`.
 | Ctrl+C | Stop: cancel the running handler (lines queued behind it are dropped); at an idle prompt, clear the line and end the boxes nobody else will (see [When a Box Ends](#when-a-box-ends)); while your own loop is busy outside `query()`, nothing (`Busy`). Never exits |
 | Ctrl+D | Exit, at an empty, idle prompt: waiting for input, with no handler running (Ctrl+C stops one first) |
 
-Rebind Ctrl+T with `expand_key=` (see [Session Options](#session-options)).
+Rebind Ctrl+T with `expand_key=` (see [Session Options](#session-options)), to any key but the session's own: Ctrl+C, Ctrl+D and Enter.
 An exit command such as `/exit` is your app's: end your loop on it (see
 [Your Own Loop](#your-own-loop)), or call `session.exit()` from a handler:
 the handler runs to its end, then the session stops. Called from anywhere
