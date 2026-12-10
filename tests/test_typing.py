@@ -12,7 +12,9 @@ _CALLS = '''
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Literal
 
+from prompt_toolkit.enums import DEFAULT_BUFFER
 from prompt_toolkit.formatted_text import ANSI, HTML, FormattedText
+from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 
 from thinking_prompt import (
     ButtonConfig, ChecklistField, Dialog, SelectField, Spinner, ThinkingPromptSession,
@@ -61,6 +63,16 @@ async def main(session: ThinkingPromptSession) -> None:
     ChecklistField("k", "Level", options=levels, default=levels[:1])
     await session.choice_dialog("Pick", "one", levels)
     Spinner(levels)
+    # The README's key-binding recipe.
+    keys = session.app.key_bindings
+    assert isinstance(keys, KeyBindings)
+
+    @keys.add("c-r")
+    def insert_last_command(event: KeyPressEvent) -> None:
+        buffer = event.app.layout.get_buffer_by_name(DEFAULT_BUFFER)
+        if buffer is not None:
+            buffer.insert_text("git status")
+
     session.on_input(handled)
     await session.run_async(answered)
     await session.run_async(typed)

@@ -1790,7 +1790,9 @@ class ThinkingPromptSession:
             self._record_input(text)
             # The prompt's copy of the history is from when the line was
             # queued: reset, it reloads it (Up recalls this line), keeping
-            # the draft typed meanwhile and its cursor.
+            # the draft typed meanwhile and its cursor. A completion menu
+            # open on the draft closes, and its undo goes: prompt_toolkit
+            # reloads a buffer's history only as it resets it.
             self._default_buffer.reset(self._default_buffer.document)
             self._invalidate()
             return text

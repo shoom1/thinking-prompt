@@ -145,11 +145,16 @@ dialog (a dialog's own keys come first there):
 
 ```python
 from prompt_toolkit.enums import DEFAULT_BUFFER
+from prompt_toolkit.key_binding import KeyBindings
 
-@session.app.key_bindings.add("c-r")
+keys = session.app.key_bindings
+assert isinstance(keys, KeyBindings)  # typed as prompt_toolkit's any bindings
+
+@keys.add("c-r")
 def insert_last_command(event):
     buffer = event.app.layout.get_buffer_by_name(DEFAULT_BUFFER)  # the input line
-    buffer.insert_text("git status")
+    if buffer is not None:
+        buffer.insert_text("git status")
 ```
 
 Ctrl+C, Ctrl+D and Enter bound there stop doing what the table says.
@@ -654,8 +659,9 @@ result = await session.show_dialog(Dialog(
 
 A button either returns a fixed `result` or runs a `handler`, which decides
 what happens: `set_result(...)` or `cancel()` closes the dialog, doing
-nothing keeps it open (e.g. while input is invalid). A handler runs once
-per show, and `set_result()` answers the show that's open when it's called:
+nothing keeps it open (e.g. while input is invalid). Once a show has its
+result, a press read before it comes down does nothing, and `set_result()`
+answers the show that's open when it's called:
 work a button starts in a task (a slow check) that can finish after the
 dialog closed would answer its next show, so make that a new `Dialog` each
 time. One show at a time, too: a dialog open in one session can't be shown

@@ -187,7 +187,8 @@ class ButtonConfig:
             raise TypeError(
                 "ButtonConfig handler must be a regular function, not async: "
                 "start async work from it (e.g. asyncio.ensure_future(...)) "
-                "and call dialog.set_result(...) when it's done."
+                "and call dialog.set_result(...) when it's done (a new Dialog "
+                "each show: it answers whichever show is open)."
             )
 
 
@@ -1050,7 +1051,8 @@ class DialogManager:
                 ended): only the running app can answer a dialog, so it
                 would wait forever. Also if a dialog is already being
                 shown: a second one would orphan the first one's result
-                future, leaving its awaiter hung forever. And when awaited
+                future, leaving its awaiter hung forever; or this dialog is
+                open in another session (its result is one show's). And when awaited
                 on another event loop than the session's (a thread's own):
                 nothing would wake it.
             EOFError: If the app exits while the dialog is open (e.g. one
