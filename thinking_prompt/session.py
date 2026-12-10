@@ -327,7 +327,9 @@ class ThinkingPromptSession:
                 console (and kept for repaints) or dropped, when its finish
                 call doesn't say. Default: True.
             transcript_limit: Max transcript entries kept for repaints;
-                             oldest trimmed. None = unbounded.
+                             oldest trimmed. None = unbounded (default):
+                             a repaint after a resize renders each
+                             markdown answer again, about 2 ms each.
             dialog_placement: How dialogs are drawn unless they say otherwise:
                 "box" (default) floats a framed dialog over the session;
                 "inline" draws rows between the prompt and the status bar.

@@ -63,10 +63,9 @@ async def main():
         chunks.append("\n")
         await asyncio.sleep(0.3)
 
-        # Finish and persist to console
-        ctx.finish()
-
-        # Add to chat history
+        # The box goes without its echo: the answer is printed once, whole
+        # (an echo keeps only the rows the box showed).
+        ctx.finish(echo=False)
         session.add_response(response)
 
     # Run the session
