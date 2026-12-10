@@ -277,6 +277,7 @@ class TestDialogManager:
         # A running app: show() refuses to open a dialog without one.
         mock_session.app.is_running = True
         mock_session.app.future = asyncio.get_running_loop().create_future()
+        mock_session._since_last_key.return_value = float("inf")  # nobody typing
         manager = DialogManager(mock_session)
 
         first = _message_dialog("First", "body")

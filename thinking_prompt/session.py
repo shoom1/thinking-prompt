@@ -11,9 +11,11 @@ import asyncio
 import contextvars
 import ctypes
 import logging
+import math
 import os
 import select
 import sys
+import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Container, Coroutine, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -516,6 +518,7 @@ class ThinkingPromptSession:
         # Create components
         self._default_buffer = self._create_default_buffer()
         self.app = self._create_application()
+        self._last_key_at = -math.inf
         self.app.key_processor.after_key_press += self._key_read
         if _is_rich_renderable(status_text):
             # Drawn as ANSI, as the status_text setter draws one.
@@ -585,10 +588,16 @@ class ThinkingPromptSession:
             if self._echo_input:
                 self._display.user_input(self._get_prompt_string(), text)
 
+    def _since_last_key(self) -> float:
+        """Seconds since the last key was processed (a dialog that opens
+        as the user types holds its keys: DialogManager._keys_held)."""
+        return time.monotonic() - self._last_key_at
+
     def _key_read(self, _processor: object) -> None:
         """A key processed. The app's first read of its input brings the
         keys the terminal held from before it started, all at once:
         typeahead, if there were any, ends once they're processed."""
+        self._last_key_at = time.monotonic()
         if self._typeahead and not self._typeahead_ending:
             self._typeahead_ending = True
             asyncio.get_running_loop().call_soon(self._end_typeahead)

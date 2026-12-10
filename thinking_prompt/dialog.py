@@ -51,6 +51,7 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import AnyFormattedText, FormattedText
 from prompt_toolkit.formatted_text.base import OneStyleAndTextTuple
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import AnyContainer, Container, Float, HSplit, Window, to_container
 from prompt_toolkit.layout.containers import is_container
 from prompt_toolkit.styles import Style
@@ -84,6 +85,19 @@ if TYPE_CHECKING:
     from .session import ThinkingPromptSession
 
 logger = logging.getLogger(__name__)
+
+# A dialog takes no key until it has been drawn, nor while the typing going
+# on when it opened goes on: keys under this many seconds apart. Nobody
+# answers what they haven't seen (an approval opening as the user types on
+# would take a Space or Enter). The first key after a pause goes through.
+_SETTLE_SECONDS = 0.4
+
+# Keys a settling dialog lets through: Ctrl+C stops the query (and the
+# dialog with it), the rest aren't typing.
+_PASSED_KEYS = frozenset({
+    Keys.ControlC, Keys.SIGINT, Keys.CPRResponse,
+    Keys.Vt100MouseEvent, Keys.WindowsMouseEvent,
+})
 
 
 @dataclass(frozen=True)
@@ -743,6 +757,10 @@ class DialogManager:
         self._session = session
         self._visible = False  # a dialog is open
         self._current_dialog: Dialog | None = None
+        # The open dialog has been drawn; the typing going on when it
+        # opened goes on (see _keys_held).
+        self._drawn = False
+        self._typed_on = False
         self._injected = False
         self._box = BoxPresenter(session)
         self._inline = InlinePresenter()
@@ -766,6 +784,11 @@ class DialogManager:
         with fields, ↑↓ scroll on the way between them: RowNavigator.step;
         on a widget, past its first and last lines: ScrollRegion.scrolls_past)."""
         kb = KeyBindings()
+
+        # Eager: it outranks every other binding, the dialog's own included.
+        @kb.add(Keys.Any, filter=Condition(self._keys_held), eager=True)
+        def hold(event: Any) -> None:
+            """A key typed at a dialog that isn't settled yet: dropped."""
 
         @kb.add("escape", filter=Condition(lambda: self._visible))
         def handle_escape(event: Any) -> None:
@@ -851,6 +874,23 @@ class DialogManager:
             region.scroll(lines)
             region.page(pages)
 
+    def _keys_held(self) -> bool:
+        """Whether the key being read is dropped: a dialog is open that
+        hasn't been drawn yet, or the typing going on when it opened goes
+        on (no gap of _SETTLE_SECONDS yet). Ctrl+C and what isn't typing
+        (_PASSED_KEYS) go through."""
+        if not self._visible:
+            return False
+        keys = self._session.app.key_processor.key_buffer
+        if any(press.key in _PASSED_KEYS for press in keys):
+            return False
+        if not self._drawn:
+            return True
+        if self._typed_on and self._session._since_last_key() < _SETTLE_SECONDS:
+            return True
+        self._typed_on = False  # a pause: the dialog takes keys from now on
+        return False
+
     def _key_pressed(self, key_processor: Any) -> None:
         """After each key: unless it scrolled the body past the cursor
         (PgUp/PgDn, ↑↓ on the way to a field), the body follows the cursor
@@ -881,8 +921,10 @@ class DialogManager:
         self._injected = True
 
     def _settle_scrollbars(self, _app: object) -> None:
-        """After a draw: draw again if it changed whether a widget in the
+        """After a draw: the open dialog has been drawn (it takes keys,
+        see _keys_held); draw again if it changed whether a widget in the
         open dialog's body has something to scroll (OverflowScrollbar)."""
+        self._drawn = True
         dialog = self._current_dialog
         if dialog is not None and not all(bar.settled() for bar in dialog._scrollbars):
             self._session.app.invalidate()
@@ -981,6 +1023,8 @@ class DialogManager:
                 target = self._inline.open(dialog, self._box.root).focus
 
             self._visible = True
+            self._drawn = False
+            self._typed_on = self._session._since_last_key() < _SETTLE_SECONDS
             key_processor = self._session.app.key_processor
             key_processor.after_key_press += self._key_pressed
             self._session.app.after_render += self._settle_scrollbars
@@ -990,10 +1034,6 @@ class DialogManager:
                 self._session.app.layout.focus(target)
             except ValueError as exc:
                 raise ValueError(_nothing_to_focus(dialog)) from exc
-            # Keys typed before the first render find the dialog's key
-            # bindings (set on containers, not controls) through the parent
-            # links, which prompt_toolkit only refreshes when it redraws.
-            self._session.app.layout.update_parents_relations()
             self._session.app.invalidate()
 
             # Wait for result. If the app exits first, nobody can answer the

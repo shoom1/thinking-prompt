@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager, suppress
 from typing import Any, Callable
@@ -24,6 +25,7 @@ from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.widgets import Button, Label, RadioList, TextArea
 
 from tests.helpers import transcript_texts
+from thinking_prompt import dialog as dialog_module
 from thinking_prompt import (
     ButtonConfig,
     CheckboxField,
@@ -1842,6 +1844,104 @@ class TestCtrlDInDialog:
             await run_with(session, handler, script)
 
 
+class TestKeysTypedAsADialogOpens:
+    """A dialog takes no key until it has been drawn, nor while the typing
+    going on when it opened goes on: nobody answers what they haven't seen.
+    (Keys used to reach it at once: a sentence typed on while an approval
+    opened pressed its focused button.)"""
+
+    SETTLE = 0.3
+
+    @pytest.fixture(autouse=True)
+    def _settle(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The suite sets 0 (conftest); these tests time the real thing.
+        monkeypatch.setattr(dialog_module, "_SETTLE_SECONDS", self.SETTLE)
+
+    @pytest.mark.parametrize(("placement", "typed"), [("box", "fix the tests"), ("inline", "use 2 workers")])
+    async def test_keys_read_before_the_first_draw_are_dropped(self, placement: str, typed: str):
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            inp.send_text(typed)  # the user types on while...
+            time.sleep(0.05)  # ...a blocking call holds the loop
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session(dialog_placement=placement) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(0.1)
+                assert answers == []
+                assert dialog_open(session)
+                await asyncio.sleep(self.SETTLE)  # the user stops, reads it, answers
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_typing_that_goes_on_after_the_draw_is_dropped_until_a_pause(self, placement: str):
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session(dialog_placement=placement) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                for key in " and 2 more" + ENTER:  # typing on, under the settle time apart
+                    inp.send_text(key)
+                    await asyncio.sleep(self.SETTLE / 4)
+                assert answers == []
+                assert dialog_open(session)
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
+    async def test_a_dialog_opened_while_nobody_types_takes_the_first_key(self):
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(self.SETTLE * 1.5)  # the work: the user waits
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True], timeout=self.SETTLE / 2)
+
+            await run_with(session, handler, script)
+
+    async def test_ctrl_c_still_stops_the_query(self):
+        ended: list[str] = []
+
+        async def handler(text: str) -> None:
+            try:
+                await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?")
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_open(session))
+                inp.send_text(CTRL_C)
+                await wait_until(lambda: ended == ["cancelled"], timeout=self.SETTLE / 2)
+                await wait_until(lambda: not dialog_open(session))
+
+            await run_with(session, handler, script)
+
+
 class TestDialogEscape:
     """Escape closes a dialog with its escape_result (None by default) —
     dialogs built with arguments included — unless the dialog sets escapable=False."""
@@ -1904,7 +2004,7 @@ class TestDialogsEndToEnd:
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
-                await wait_until(lambda: dialog_open(session))
+                await wait_until(lambda: dialog_rendered(session))
                 inp.send_text("hi")
                 await wait_until(lambda: field.text == "hi")
                 assert session._default_buffer.text == ""
@@ -2024,11 +2124,11 @@ class TestDialogsEndToEnd:
 
             await run_with(session, handler, script)
 
-    async def test_keys_pressed_before_first_render_dont_break_navigation(self):
+    async def test_keys_pressed_before_first_render_are_dropped(self):
         """Keys pressed in the instant between a dialog opening and its first
-        render (typed ahead) reach the focused control, and don't break the
-        dialog's Tab navigation once it's drawn. A delayed redraw makes the
-        window deterministic."""
+        render (typed ahead) are dropped: nobody has seen it. Its Tab
+        navigation works once it's drawn. A delayed redraw makes the window
+        deterministic."""
         results: list[Any] = []
 
         async def handler(text: str) -> None:
@@ -2042,10 +2142,10 @@ class TestDialogsEndToEnd:
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
                 await wait_until(lambda: dialog_open(session))
-                inp.send_text(DOWN + " ")  # pick "Dark", before the dialog's first render
+                inp.send_text(DOWN + " ")  # "Dark", before the dialog's first render
                 await wait_until(lambda: dialog_rendered(session), timeout=3)
                 inp.send_text(TAB + ENTER)  # OK
-                await wait_until(lambda: results == ["Dark"], timeout=3)
+                await wait_until(lambda: results == ["Light"], timeout=3)
 
             await run_with(session, handler, script)
 
