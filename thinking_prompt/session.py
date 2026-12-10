@@ -1650,8 +1650,14 @@ class ThinkingPromptSession:
         run = self._app_run
         if run is None:
             return
-        self._exit_app()
-        await self._until_stopped(run, self._app_ended)
+        try:
+            if not (run.done() or self.app.is_done):
+                # What the block printed last goes above the app's last
+                # frame, as every print does: the prints queued run first.
+                await run_in_terminal(lambda: None)
+        finally:
+            self._exit_app()
+            await self._until_stopped(run, self._app_ended)
         error = None if run.cancelled() else run.exception()
         # Stdin closing stops the app with EOFError, which prompt_async()
         # has raised already.

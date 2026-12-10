@@ -66,6 +66,28 @@ class TestLifetime:
                 assert session.app.is_running
             assert not session.app.is_running
 
+    @pytest.mark.parametrize("last", ["add_system", "box"])
+    async def test_what_the_block_prints_last_lands_above_the_last_frame(self, last: str):
+        """Printed as the block's last statement (a goodbye, a box that
+        ends), it landed under the app's last frame, below the dead prompt."""
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+
+        from tests.test_end_to_end import _RecordingOutput
+
+        output = _RecordingOutput(rows=12)
+        with create_pipe_input() as inp, create_app_session(input=inp, output=output):
+            session = ThinkingPromptSession()
+            async with session:
+                await asyncio.sleep(0.05)
+                if last == "add_system":
+                    session.add_system("Goodbye")
+                else:
+                    async with session.thinking(title="Saving") as box:
+                        box.append("Goodbye")
+        text = output.text()
+        assert text.rindex("Goodbye") < text.rindex("────"), text[-400:]
+
     async def test_each_block_starts_with_an_empty_prompt(self):
         """A draft left at the prompt when a block ended was there when the
         next one started: typing on gave "half a thoughthello". (Lines
