@@ -858,10 +858,13 @@ class TestCancelOnce:
     or its caller being cancelled. Each Ctrl+C cancels again: the way out
     of a cleanup that hangs."""
 
-    async def test_an_outlived_querys_end_frees_the_slot_even_if_it_raises(self, monkeypatch):
+    async def test_an_outlived_querys_end_frees_the_slot_even_if_it_raises(self, monkeypatch, caplog):
         """Ending a query that outlived its caller (its boxes echoed) could
-        raise, and left the slot taken: every later query() refused."""
+        raise: the slot stayed taken, every later query() refused. Nothing
+        awaits that ending, so its error is logged; left to the event loop,
+        prompt_toolkit stopped the app on "Press ENTER to continue"."""
         started, cleaning, release = (asyncio.Event() for _ in range(3))
+        unhandled: list[object] = []
 
         async def work() -> None:
             try:
@@ -872,6 +875,16 @@ class TestCancelOnce:
                 await release.wait()
 
         with piped_session() as (session, inp):
+            # What reaches the loop's handler is kept, not shown with its
+            # "Press ENTER" prompt: that waits on the piped input forever.
+            monkeypatch.setattr(session.app, "_handle_exception", lambda loop, context: unhandled.append(context))
+            failures = [OSError("the terminal is gone")]
+            real_cleanup = session._cleanup_after_handler
+
+            def cleanup(*args: object, **kwargs: object) -> None:
+                if failures:
+                    raise failures.pop()
+                real_cleanup(*args, **kwargs)  # type: ignore[arg-type]
 
             async def body() -> None:
                 caller = asyncio.create_task(session.query(work()))
@@ -880,20 +893,19 @@ class TestCancelOnce:
                 await cleaning.wait()
                 caller.cancel()
                 await asyncio.gather(caller, return_exceptions=True)
-
-                def broken(*args: object, **kwargs: object) -> None:
-                    raise OSError("the terminal is gone")
-
-                monkeypatch.setattr(session, "_cleanup_after_handler", broken)
-                release.set()
-                await asyncio.sleep(0.05)
-                monkeypatch.undo()
+                monkeypatch.setattr(session, "_cleanup_after_handler", cleanup)
+                with caplog.at_level(logging.ERROR, logger="thinking_prompt"):
+                    release.set()
+                    await wait_until(lambda: session._foreground is None)
                 assert await session.query(asyncio.sleep(0, result="next")) == "next"
 
             async def script(run: asyncio.Task[None]) -> None:
                 await finished(run)
 
             await run_loop(session, body, script)
+        assert unhandled == []
+        errors = [r for r in caplog.records if r.exc_info and isinstance(r.exc_info[1], OSError)]
+        assert [str(r.exc_info[1]) for r in errors] == ["the terminal is gone"]  # type: ignore[index]
 
     async def test_a_query_holds_the_slot_until_it_ends_when_its_caller_stops_waiting(self):
         """Its caller cancelled twice (a timeout, then shutdown) stops

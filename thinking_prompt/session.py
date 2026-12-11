@@ -1948,11 +1948,16 @@ class ThinkingPromptSession:
 
     def _outlived_query_ended(self, task: asyncio.Task[Any], run: asyncio.Future[Any] | None) -> None:
         """A query its caller stopped waiting for has unwound: what its end
-        does, now. The slot is freed whatever ending its boxes raises."""
+        does, now. The slot is freed whatever ending its boxes raises, and
+        the error, which nothing awaits, is logged (left to the event loop,
+        prompt_toolkit stops the app on "Press ENTER to continue")."""
         try:
-            self._abandoned_query_ended(task)
-        finally:
-            self._query_ended(run)
+            try:
+                self._abandoned_query_ended(task)
+            finally:
+                self._query_ended(run)
+        except Exception:
+            logger.exception("Ending a query its caller stopped waiting for failed")
 
     def _query_ended(self, run: asyncio.Future[Any] | None) -> None:
         """The foreground query, started in the app's ``run``, has ended: the
