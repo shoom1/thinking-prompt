@@ -29,6 +29,12 @@ async def main() -> None:
                 await asyncio.sleep(0.6)
         session.add_response(f"Done: {text}")
 
+    def report(job: asyncio.Task[None]) -> None:
+        # A background job's error has nowhere else to go: its box ends as
+        # if it had finished, and asyncio says nothing until the app exits.
+        if not job.cancelled() and job.exception() is not None:
+            session.add_error(f"Background reply failed: {job.exception()!r}")
+
     async with session:
         while True:
             try:
@@ -42,6 +48,7 @@ async def main() -> None:
                 job = asyncio.create_task(reply(text[4:]))
                 jobs.add(job)
                 job.add_done_callback(jobs.discard)
+                job.add_done_callback(report)
             elif text.strip():
                 await session.query(reply(text))
         for job in jobs:

@@ -327,7 +327,9 @@ class ThinkingPromptSession:
                 console (and kept for repaints) or dropped, when its finish
                 call doesn't say. Default: True.
             transcript_limit: Max transcript entries kept for repaints;
-                             oldest trimmed. None = unbounded.
+                             oldest trimmed. None = unbounded (default):
+                             a repaint after a resize renders each
+                             markdown answer again, about 2 ms each.
             dialog_placement: How dialogs are drawn unless they say otherwise:
                 "box" (default) floats a framed dialog over the session;
                 "inline" draws rows between the prompt and the status bar.
@@ -801,6 +803,9 @@ class ThinkingPromptSession:
         )
         # Every resize redraws: each draw tells _resizes the terminal's size.
         app.before_render += lambda sender: self._resizes.seen(sender.output.get_size())
+        # A frame reads each box's text once (ThinkingBoxControl.hold_text).
+        app.before_render += lambda sender: self._manager.hold_texts(True)
+        app.after_render += lambda sender: self._manager.hold_texts(False)
         return app
 
     def _create_key_bindings(self) -> KeyBindings:
@@ -1460,9 +1465,15 @@ class ThinkingPromptSession:
             code: The source code to highlight.
             language: The programming language (default: "python").
 
+        Raises:
+            ValueError: If ``code`` or ``language`` isn't a str (decode
+                bytes first). Nothing is printed or kept then.
+
         Example:
             session.add_code("def hello():\\n    return 'world'", "python")
         """
+        check_text("code", code)
+        check_text("language", language)
         self._display.code(code, language)
 
     def add_rich(self, renderable: Any) -> None:
@@ -2190,11 +2201,14 @@ class ThinkingPromptSession:
         the session is showing.
 
         Raises:
-            ValueError: If it's none of those. The status is kept as it was.
+            ValueError: If it's none of those. The status is kept as it was,
+                as it is when a Rich renderable raises as it's rendered.
         """
         _check_shown_text("status_text", value, rich=True)
+        # Rendered before either is stored: what it reads back is what's drawn.
+        shown = self._display.to_ansi(value) if _is_rich_renderable(value) else value
         self._status_set = value
-        self._status_text = self._display.to_ansi(value) if _is_rich_renderable(value) else value
+        self._status_text = shown
         self._hint = None
         self._invalidate()
 

@@ -137,6 +137,21 @@ class TestSessionStatusText:
         assert isinstance(shown, ANSI)
         assert "Rich status" in shown.value
 
+    def test_a_rich_renderable_that_fails_to_render_leaves_the_status(self, session):
+        """It was stored before it was rendered: the getter read the new
+        object while the bar went on drawing the old status."""
+        pytest.importorskip("rich")
+
+        class Broken:
+            def __rich_console__(self, console, options):  # type: ignore[no-untyped-def]
+                raise RuntimeError("render failed")
+
+        session.status_text = "before"
+        with pytest.raises(RuntimeError):
+            session.status_text = Broken()
+        assert session.status_text == "before"
+        assert session._status_now() == "before"
+
     def test_a_rich_renderable_passed_to_the_session(self):
         """It was drawn as is: every redraw raised."""
         pytest.importorskip("rich")

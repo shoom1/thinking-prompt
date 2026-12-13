@@ -364,10 +364,17 @@ Which lines to merge is the app's call: a queued `/clear` followed by
 
 To run queries side by side, start a task per input instead of calling
 `query()`. Each is background work: Ctrl+C at the prompt leaves it, and
-its boxes end when it does.
+its boxes end when it does. An error it raises has nowhere to go (its
+boxes end as if it had finished, and asyncio says nothing until the app
+exits), so report it:
 
 ```python
+def report(job: asyncio.Task) -> None:
+    if not job.cancelled() and job.exception() is not None:
+        session.add_error(f"Background job failed: {job.exception()!r}")
+
 job = asyncio.create_task(respond(text))   # keep a reference to it
+job.add_done_callback(report)
 ```
 
 ### Redraws
@@ -401,8 +408,7 @@ can stream into a box the loop opened (`append`, `set_line`, `clear`,
 `append_rich`, `set_line_rich`, `set_title`) and read it (`text`,
 `len(box)`, `is_finished`). Opening and finishing boxes, the `add_*`
 methods, `status_text`, dialogs, `prompt_async()` and `query()` run on
-the loop: `finish()` and `add_*` print, and printed from another thread
-their text would draw over the UI. Dialogs, `prompt_async()` and `query()`
+the loop. Dialogs, `prompt_async()` and `query()`
 awaited on a thread's own event loop raise `RuntimeError`: hand them to the
 session's loop with `asyncio.run_coroutine_threadsafe(coro, loop)`.
 
@@ -416,9 +422,7 @@ session.add_success("Indexed")
 
 A thread of your own can tell the loop it's done, with
 `loop.call_soon_threadsafe(done.set)` on an `asyncio.Event` the loop
-awaits, and the loop finishes the box. Handing it `box.finish` itself
-doesn't work: the call runs outside the session's prompt_toolkit context,
-so its echo still prints past the UI.
+awaits, and the loop finishes the box.
 
 ### Long Content
 
@@ -437,6 +441,16 @@ A box keeps everything written to it, whatever it shows: Ctrl+T shows it
 all, and `box.text` returns it. For output with no end (a log, a long
 stream), finish the box and start a new one now and then, or feed it from
 a content callback that keeps only what you want shown.
+
+To stream an answer and keep all of it, let the box show it as it comes,
+and print it whole when it's done:
+
+```python
+async with session.thinking(title="Answering", echo=False) as box:
+    async for chunk in stream:
+        box.append(chunk)
+session.add_response(box.text, markdown=True)   # all of it, as markdown
+```
 
 For content whose first lines matter most — a task list, a plan — keep the
 head instead:
@@ -527,6 +541,17 @@ async with session.thinking(title="Processing") as box:
 Markup keeps its whitespace, so the newline above ends each task's line, and
 text wraps in the box like plain text. A Rich renderable such as a `Panel` or
 `Table` is laid out at the terminal's width.
+
+Output that's colored already (a tool's `--color=always`, `git log
+--color`, `pytest --color=yes`) goes in a box made with
+`content_format="ansi"`: its escape codes show as colors, not as text
+(`^[[32mPASSED^[[0m`).
+
+```python
+async with session.thinking(title="pytest", content_format="ansi") as box:
+    async for line in proc.stdout:
+        box.append(line.decode(errors="replace"))
+```
 
 ### Dynamic Titles & In-Place Updates
 
@@ -1072,6 +1097,12 @@ Bound transcript growth for long sessions:
 ```python
 session = ThinkingPromptSession(transcript_limit=1000)  # max transcript entries
 ```
+
+The transcript is unbounded by default. A repaint (a resize that settles,
+`set_theme(repaint=True)`) prints it all again, and renders each markdown
+answer again when the width changed: about 2 ms an answer, so 1,000 hold
+the UI for about 2 s. A limit keeps that short, and the entries past it
+don't come back after a repaint.
 
 ## Stability
 

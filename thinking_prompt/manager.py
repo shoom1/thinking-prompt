@@ -303,6 +303,14 @@ class ThinkingBoxManager:
         if not self._boxes:
             self._expanded = False
 
+    def hold_texts(self, held: bool) -> None:
+        """A frame starts (held) or has ended: each box reads its text once
+        for it (ThinkingBoxControl.hold_text)."""
+        with self._lock:
+            boxes = list(self._boxes)
+        for box in boxes:
+            box._control.hold_text(held)
+
     def get_sorted_boxes(self) -> list[ThinkingBox]:
         """
         Get all boxes sorted by order, boxes of the same order in the order

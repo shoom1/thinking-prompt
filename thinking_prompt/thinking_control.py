@@ -119,6 +119,21 @@ class _Rows:
         return rows
 
 
+def _incremental_parser() -> bool:
+    """Whether prompt_toolkit's ANSI has the parser coroutine _AnsiStream
+    feeds, and the list it makes fragments in (private names, the same
+    from 3.0.36 on)."""
+    ansi = ANSI("")
+    return callable(getattr(ansi, "_parse_corot", None)) and isinstance(
+        getattr(ansi, "_formatted_text", None), list
+    )
+
+
+# Without them (a prompt_toolkit release that renamed them), an "ansi"
+# box's whole text is parsed again at each write: slower, and the same.
+_INCREMENTAL = _incremental_parser()
+
+
 class _AnsiStream:
     """ANSI text parsed as it comes: feed() parses only the text it's given,
     going on from where the text before left the parser (the style in
@@ -128,13 +143,18 @@ class _AnsiStream:
     character at a time (ANSI._parse_corot, the same from 3.0.36 on), and
     takes the fragments it makes as it goes. Each control sequence is made
     safe for it first (see fixed_sequences): a sequence cut short waits
-    for the text that ends it.
+    for the text that ends it. Without that coroutine (_INCREMENTAL), it
+    parses the whole text so far with ANSI() and takes the fragments past
+    the ones it took before.
     """
 
     def __init__(self) -> None:
         self._ansi = ANSI("")
-        self._parser = self._ansi._parse_corot()
-        self._parser.send(None)  # type: ignore[arg-type]
+        self._parser = self._ansi._parse_corot() if _INCREMENTAL else None
+        if self._parser is not None:
+            self._parser.send(None)  # type: ignore[arg-type]
+        self._text = ""  # the text so far, for the whole-text parse
+        self._taken = 0  # the fragments of it already returned
         self._cut = ""  # a control sequence the text so far cut short
         # Where the parser is after the text so far (see fixed_sequences).
         self._state = OUTSIDE
@@ -143,6 +163,12 @@ class _AnsiStream:
         """Parse ``text``: the fragments it makes, a character each."""
         fixed = fixed_sequences(self._cut + text, state=self._state)
         self._cut, self._state = fixed.cut, fixed.state
+        if self._parser is None:
+            self._text += fixed.text
+            whole = to_formatted_text(ANSI(self._text))
+            fragments = list(whole[self._taken:])
+            self._taken = len(whole)
+            return fragments
         send = self._parser.send
         for char in fixed.text:
             send(char)
@@ -493,6 +519,10 @@ class ThinkingBoxControl(FormattedTextControl):
         self._content_format: ContentFormat = content_format
         # A raising get_text is logged once, not on every redraw.
         self._callback_failed = False
+        # The text a frame reads, read once (see hold_text): None outside a
+        # frame, and in one until it's first read.
+        self._in_frame = False
+        self._frame_text: str | None = None
         self._parsed = _ParsedLines(style)
         self._lock = threading.RLock()
 
@@ -668,10 +698,28 @@ class ThinkingBoxControl(FormattedTextControl):
             out.extend(line)
         return FormattedText(out)
 
+    def hold_text(self, held: bool) -> None:
+        """While a frame is drawn (held), the text is read once, at its
+        first use: the frame's height, rows and lines come from one text.
+        Read at each use, text a thread wrote faster than it's parsed was
+        found longer each time, and the frame didn't end while it wrote.
+        Outside a frame, each read reads it again."""
+        self._in_frame = held
+        self._frame_text = None
+
     @property
     def content(self) -> str:
         """The text to draw ("" if get_text raises or returns something
-        that isn't a str; logged once per box)."""
+        that isn't a str; logged once per box). Within a frame, the one
+        read at its start (see hold_text)."""
+        if not self._in_frame:
+            return self._read_text()
+        if self._frame_text is None:
+            self._frame_text = self._read_text()
+        return self._frame_text
+
+    def _read_text(self) -> str:
+        """get_text(), checked."""
         try:
             text = self._get_text()
             if not isinstance(text, str):

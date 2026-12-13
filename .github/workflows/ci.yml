@@ -150,6 +150,9 @@ jobs:
           cp -r /tmp/sdist/*/tests /tmp/sdist/*/pyproject.toml /tmp/suite/
           cd /tmp/suite
           /tmp/venv/bin/python -c "import thinking_prompt; print(thinking_prompt.__file__); assert 'site-packages' in thinking_prompt.__file__"
+          # The version is written twice (pyproject.toml, __init__.py): the
+          # wheel's and the package's must be the one version.
+          /tmp/venv/bin/python -c "import importlib.metadata as m, thinking_prompt as t; v = m.version('thinking-prompt'); print(v); assert v == t.__version__, (v, t.__version__)"
 
       - name: Run pytest against the installed wheel
         working-directory: /tmp/suite
