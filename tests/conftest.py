@@ -118,3 +118,13 @@ def run_session() -> Callable[..., Any]:
     """Like running_session, with session options:
     ``async with run_session(dialog_placement="inline") as session``."""
     return _running
+
+
+@pytest.fixture(autouse=True)
+def _dialogs_take_keys_once_drawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dialog drops the keys of typing that goes on as it opens, for
+    dialog._SETTLE_SECONDS after each (TestKeysTypedAsADialogOpens times
+    it): the suite's scripted keys come fast on purpose. It still drops
+    keys read before the dialog's first draw: scripts wait for
+    dialog_rendered()."""
+    monkeypatch.setattr("thinking_prompt.dialog._SETTLE_SECONDS", 0.0)

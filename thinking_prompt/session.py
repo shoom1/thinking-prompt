@@ -11,9 +11,11 @@ import asyncio
 import contextvars
 import ctypes
 import logging
+import math
 import os
 import select
 import sys
+import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Container, Coroutine, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -51,6 +53,7 @@ from prompt_toolkit.history import History, InMemoryHistory
 from prompt_toolkit.input import Input
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_processor import KeyPressEvent
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import AnyContainer, ConditionalContainer, DynamicContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.dimension import Dimension
@@ -72,9 +75,9 @@ from .types import (
     Placement,
     check_choice,
     check_count,
+    check_expand_key,
     check_flag,
     check_input_while_busy,
-    check_key,
     check_placement,
     check_text,
 )
@@ -223,8 +226,11 @@ class ThinkingPromptSession:
 
     Attributes:
         app: The prompt_toolkit Application the session runs, for what the
-            session doesn't cover (e.g. app.invalidate(), or key bindings
-            through app.key_bindings). Its layout is the session's own.
+            session doesn't cover (e.g. app.invalidate()). Its layout is
+            the session's own, and can change in any release, save two
+            ways in: app.key_bindings is a KeyBindings your own keys can
+            be added to, and app.layout.get_buffer_by_name(DEFAULT_BUFFER)
+            is the input line.
 
     Example:
         app_info = AppInfo(name="MyApp", version="1.0.0")
@@ -301,7 +307,8 @@ class ThinkingPromptSession:
             status_text: Text to display in status bar: plain or formatted
                 text, or a Rich renderable (see the status_text property).
             expand_key: Expands/collapses thinking boxes.
-                Default: "c-t" (Ctrl+T).
+                Default: "c-t" (Ctrl+T). Not Ctrl+C, Ctrl+D or Enter: the
+                session's own keys.
             thinking_max_lines: The rows a box shows collapsed, below its title,
                 unless the box sets its own ``max_lines``. 0: its title line
                 only, a processing indicator.
@@ -345,7 +352,8 @@ class ThinkingPromptSession:
                 input_while_busy 'refuse' or 'queue'; a flag
                 (thinking_echo, thinking_border, echo_input,
                 enable_status_bar, complete_while_typing) isn't True or
-                False; expand_key isn't a key prompt_toolkit knows;
+                False; expand_key isn't a key prompt_toolkit knows, or is
+                Ctrl+C, Ctrl+D or Enter;
                 thinking_title isn't a str; message or status_text isn't
                 text (a str, formatted text or a callable returning it; for
                 status_text a Rich renderable too); or theme= names an
@@ -360,7 +368,7 @@ class ThinkingPromptSession:
             ("complete_while_typing", complete_while_typing),
         ):
             check_flag(name, flag)
-        check_key("expand_key", expand_key)
+        check_expand_key(expand_key)
         check_count("thinking_max_lines", thinking_max_lines, 0)
         check_count("transcript_limit", transcript_limit, 0, optional=True)
         check_count("completions_menu_height", completions_menu_height, 1)
@@ -458,6 +466,7 @@ class ThinkingPromptSession:
 
         # Input history (for up/down arrow)
         self._input_history = history if history is not None else InMemoryHistory()
+        self._history_warned = False  # a failure to store a line was said
 
         # Input handler callback (can be set via @on_input decorator or run_async)
         self._input_handler: InputHandler | None = None
@@ -516,6 +525,7 @@ class ThinkingPromptSession:
         # Create components
         self._default_buffer = self._create_default_buffer()
         self.app = self._create_application()
+        self._last_key_at = -math.inf
         self.app.key_processor.after_key_press += self._key_read
         if _is_rich_renderable(status_text):
             # Drawn as ANSI, as the status_text setter draws one.
@@ -581,14 +591,39 @@ class ThinkingPromptSession:
         """A line becomes input: it goes into the input history (↑) and
         is echoed."""
         if text.strip():
-            self._input_history.append_string(text)
+            try:
+                self._input_history.append_string(text)
+            except Exception as exc:
+                # The backend is the app's (a FileHistory whose directory
+                # went, a full disk): the line still runs.
+                self._history_failed(exc)
             if self._echo_input:
                 self._display.user_input(self._get_prompt_string(), text)
+
+    def _dialog_keys_held(self) -> bool:
+        """Whether an open dialog drops the key being read."""
+        return self._dialog_manager is not None and self._dialog_manager._keys_held()
+
+    def _since_last_key(self) -> float:
+        """Seconds since the last key was processed, or dropped as a dialog
+        opened (a dialog that opens as the user types holds its keys:
+        DialogManager._keys_held)."""
+        return time.monotonic() - self._last_key_at
+
+    def _history_failed(self, exc: Exception) -> None:
+        """Storing a line in the input history raised: logged each time,
+        said once (↑ still recalls the session's lines)."""
+        logger.error("The input history couldn't save a line", exc_info=exc)
+        if not self._history_warned:
+            self._history_warned = True
+            detail = format_exception_detail(exc)
+            self._display.warning(f"The input history couldn't save a line: {detail}")
 
     def _key_read(self, _processor: object) -> None:
         """A key processed. The app's first read of its input brings the
         keys the terminal held from before it started, all at once:
         typeahead, if there were any, ends once they're processed."""
+        self._last_key_at = time.monotonic()
         if self._typeahead and not self._typeahead_ending:
             self._typeahead_ending = True
             asyncio.get_running_loop().call_soon(self._end_typeahead)
@@ -876,6 +911,15 @@ class ThinkingPromptSession:
             text = self._queued.pop()
             self._default_buffer.document = Document(text, len(text))
             self._invalidate()
+
+        # A dialog that isn't settled drops the keys that reach it
+        # (DialogManager._keys_held). Among the app's own bindings, so it's
+        # found before a dialog's first draw too, when its windows aren't
+        # linked to their parents yet; eager, so it outranks the bindings
+        # of the keys it drops.
+        @kb.add(Keys.Any, filter=Condition(self._dialog_keys_held), eager=True)
+        def hold(event: KeyPressEvent) -> None:
+            """A key typed at a dialog that isn't settled yet: dropped."""
 
         # Expand/collapse — toggle all via manager
         @kb.add(self._expand_key, filter=Condition(self._manager.can_toggle))
@@ -1607,8 +1651,7 @@ class ThinkingPromptSession:
             await asyncio.wait({waiting, run}, return_when=asyncio.FIRST_COMPLETED)
         except BaseException:
             run.cancel()
-            self._app_run = None
-            self._app_task = None
+            await self._until_stopped(run, self._let_go_of_app)
             raise
         finally:
             waiting.cancel()
@@ -1625,24 +1668,66 @@ class ThinkingPromptSession:
         if run is None:
             return
         try:
-            self._exit_app()
-            await asyncio.wait({run})
+            if not (run.done() or self.app.is_done):
+                # What the block printed last goes above the app's last
+                # frame, as every print does: the prints queued run first.
+                # Shielded: cancelled, prompt_toolkit's chain of terminal
+                # jobs broke, and the app's exit waited for it forever.
+                await asyncio.shield(run_in_terminal(lambda: None))
         finally:
-            self._app_run = None
-            self._queued.clear()
-            # The UI is gone. End the boxes nobody else will end, echoing
-            # them below its last frame; a live task's box is left to it,
-            # and ended when that task ends if the task doesn't end it
-            # (_box_owner_ended).
-            self._manager.finish_owned_by(self._app_task)
-            self._app_task = None
-            self._frames.cancel()
-            self._resizes.cancel()
+            self._exit_app()
+            await self._until_stopped(run, self._app_ended)
         error = None if run.cancelled() else run.exception()
         # Stdin closing stops the app with EOFError, which prompt_async()
         # has raised already.
         if error is not None and not isinstance(error, EOFError) and exc_info[1] is None:
             raise error
+
+    async def _until_stopped(self, run: asyncio.Future[Any], ended: Callable[[], None]) -> None:
+        """Wait for the app's run to end, then call ``ended`` (which lets go
+        of it). Let go of sooner, a block entered again at once started the
+        app while the old run still stopped, and its cleanup undid the new
+        one. The wait goes on through a cancellation, raised once the run
+        has ended: prompt_toolkit stops in a few loop turns, once its
+        terminal jobs are done. Cancelled again, it stops waiting (the way
+        out if the app never stops), and ``ended`` runs when the run ends."""
+        cancelled: asyncio.CancelledError | None = None
+        while not run.done():
+            try:
+                await asyncio.wait({run})
+            except asyncio.CancelledError as exc:
+                if cancelled is not None:
+                    run.add_done_callback(lambda _run: ended())
+                    raise
+                cancelled = exc
+        ended()
+        if cancelled is not None:
+            raise cancelled
+
+    def _let_go_of_app(self) -> None:
+        """The app's run has ended before the block was entered."""
+        self._app_run = None
+        self._app_task = None
+
+    def _app_ended(self) -> None:
+        """The app's run has ended as the block was left: the queued lines go,
+        and the boxes nobody else will end end."""
+        self._app_run = None
+        self._queued.clear()
+        # The next block starts at an empty prompt, as with no lines queued
+        # (a draft the app sets before it stays).
+        self._default_buffer.reset()
+        # An exit() a query asked for that outlives the block is this
+        # block's: it doesn't stop the next one.
+        self._exit_after_query = False
+        # The UI is gone. End the boxes nobody else will end, echoing
+        # them below its last frame; a live task's box is left to it,
+        # and ended when that task ends if the task doesn't end it
+        # (_box_owner_ended).
+        self._manager.finish_owned_by(self._app_task)
+        self._app_task = None
+        self._frames.cancel()
+        self._resizes.cancel()
 
     def _app_stopped(self, run: asyncio.Future[Any]) -> None:
         """The app has stopped (Ctrl+D, exit(), the block ending): the
@@ -1704,6 +1789,12 @@ class ThinkingPromptSession:
             text = self._queued.popleft()
             self._clear_hint()
             self._record_input(text)
+            # The prompt's copy of the history is from when the line was
+            # queued: reset, it reloads it (Up recalls this line), keeping
+            # the draft typed meanwhile and its cursor. A completion menu
+            # open on the draft closes, and its undo goes: prompt_toolkit
+            # reloads a buffer's history only as it resets it.
+            self._default_buffer.reset(self._default_buffer.document)
             self._invalidate()
             return text
         if self._typed_eof:
@@ -1712,7 +1803,7 @@ class ThinkingPromptSession:
             # to its end). The typed lines' prints go first: the app's
             # last frame is drawn when it stops.
             self._typed_eof = False
-            await run_in_terminal(lambda: None)
+            await asyncio.shield(run_in_terminal(lambda: None))  # see __aexit__
             self.exit()
             raise EOFError
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -1740,8 +1831,11 @@ class ThinkingPromptSession:
         Raises:
             Whatever the coroutine raises, after its boxes are echoed. When
                 the caller itself is cancelled, query() raises
-                CancelledError, and an error the coroutine raises as it's
-                cancelled goes to the ``thinking_prompt`` logger.
+                CancelledError once the coroutine has unwound, and an error
+                the coroutine raises as it's cancelled goes to the
+                ``thinking_prompt`` logger. Cancelled again meanwhile, it
+                raises at once, and the coroutine stays the running query
+                until it has unwound.
             TypeError: If given something other than a coroutine (call the
                 function: query(respond(text))).
             RuntimeError: Outside ``async with session:``, or while another
@@ -1796,6 +1890,7 @@ class ThinkingPromptSession:
                 "A query is already running: one at a time "
                 "(start a task for work beside it)"
             )
+        run = self._app_run  # the app's run the query belongs to
         mark = object()
         context = contextvars.copy_context()
         context.run(_QUERY_MARK.set, mark)
@@ -1806,6 +1901,8 @@ class ThinkingPromptSession:
         self._query_mark = mark
         self._query_cancelled = False
         self._query_cancel_owed = False
+        # The query outlives this call: its end is done when it ends.
+        outlived = False
         try:
             try:
                 # wait() rather than await: the query's cancellation (Ctrl+C,
@@ -1816,15 +1913,17 @@ class ThinkingPromptSession:
                 # goes too, unless it's already going (its cleanup isn't
                 # cut short), and its boxes end once it has unwound.
                 self._cancel_query()
-                await asyncio.wait({task})
-                self._cleanup_after_handler(task, cancelled=True)
-                if not task.cancelled() and task.exception() is not None:
-                    # Its caller is going, so its error has nowhere to go:
-                    # logged, not left for asyncio's "never retrieved".
-                    logger.error(
-                        "Query raised while its caller was cancelled",
-                        exc_info=task.exception(),
-                    )
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError:
+                    # Cancelled again (a timeout, then shutdown): this task
+                    # stops waiting, and the query keeps the slot until it
+                    # has unwound, so no other query runs beside its cleanup
+                    # (Ctrl+C still reaches it).
+                    outlived = True
+                    task.add_done_callback(lambda task: self._outlived_query_ended(task, run))
+                    raise
+                self._abandoned_query_ended(task)
                 raise
             if task.cancelled():
                 # Ctrl+C, or the app stopping: the query ends, the loop goes on.
@@ -1834,25 +1933,57 @@ class ThinkingPromptSession:
             self._cleanup_after_handler(task)
             return task.result()
         finally:
-            self._foreground = None
-            self._query_mark = None
-            self._query_cancelled = False
-            self._query_cancel_owed = False
-            if self._exit_after_query:
-                # The query called exit(): it has ended, so the app stops.
-                self._exit_after_query = False
+            if not outlived:
+                self._query_ended(run)
+
+    def _abandoned_query_ended(self, task: asyncio.Task[Any]) -> None:
+        """A query its caller was cancelled out of has unwound: its boxes
+        end, and its error, with nowhere to go, is logged (not left for
+        asyncio's "never retrieved")."""
+        self._cleanup_after_handler(task, cancelled=True)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error(
+                "Query raised while its caller was cancelled",
+                exc_info=task.exception(),
+            )
+
+    def _outlived_query_ended(self, task: asyncio.Task[Any], run: asyncio.Future[Any] | None) -> None:
+        """A query its caller stopped waiting for has unwound: what its end
+        does, now. The slot is freed whatever ending its boxes raises, and
+        the error, which nothing awaits, is logged (left to the event loop,
+        prompt_toolkit stops the app on "Press ENTER to continue")."""
+        try:
+            try:
+                self._abandoned_query_ended(task)
+            finally:
+                self._query_ended(run)
+        except Exception:
+            logger.exception("Ending a query its caller stopped waiting for failed")
+
+    def _query_ended(self, run: asyncio.Future[Any] | None) -> None:
+        """The foreground query, started in the app's ``run``, has ended: the
+        slot is free, and what waited for its end happens (an exit() it
+        asked for stops that run only, not a later block's)."""
+        self._foreground = None
+        self._query_mark = None
+        self._query_cancelled = False
+        self._query_cancel_owed = False
+        if self._exit_after_query:
+            # The query called exit(): it has ended, so the app stops.
+            self._exit_after_query = False
+            if run is self._app_run:
                 self._exit_app()
-            if self._cancel_line_pending:
-                # One line after all the boxes the Ctrl+C ended, those of
-                # the query's sub-tasks too.
-                self._cancel_line_pending = False
-                self._display.system("Operation cancelled...")
-                self._invalidate()
-            # Always clear the cancel flag for the next query: if the query
-            # catches CancelledError and returns, or the cancel races its
-            # natural end, nothing else would, and the next outer
-            # cancellation would look like a Ctrl+C.
-            self._user_cancelled_handler = False
+        if self._cancel_line_pending:
+            # One line after all the boxes the Ctrl+C ended, those of
+            # the query's sub-tasks too.
+            self._cancel_line_pending = False
+            self._display.system("Operation cancelled...")
+            self._invalidate()
+        # Always clear the cancel flag for the next query: if the query
+        # catches CancelledError and returns, or the cancel races its
+        # natural end, nothing else would, and the next outer
+        # cancellation would look like a Ctrl+C.
+        self._user_cancelled_handler = False
 
     async def run_async(
         self,
@@ -2375,9 +2506,10 @@ class ThinkingPromptSession:
             RuntimeError: If the session isn't running: call it inside
                 ``async with session:``, or while run() or run_async()
                 runs (e.g. from an input handler or a task it started).
-                Also if another dialog is open (one at a time), or when
-                awaited on another event loop than the session's (a
-                thread's own: see prompt_async()).
+                Also if another dialog is open (one at a time), or this one
+                is open in another session, or when awaited on another
+                event loop than the session's (a thread's own: see
+                prompt_async()).
             EOFError: If the session stops while the dialog is open, as
                 prompt_async() raises it. A dialog the running query (a
                 run_async() handler, or what query() runs) awaits, itself or

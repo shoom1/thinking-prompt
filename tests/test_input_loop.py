@@ -23,6 +23,8 @@ from tests.test_end_to_end import (
     done_frame,
     echoed_inputs,
     piped_session,
+    run_with,
+    settled_renders,
     screen_lines,
     wait_until,
     waiting_for_input,
@@ -63,6 +65,150 @@ class TestLifetime:
             async with session:
                 assert session.app.is_running
             assert not session.app.is_running
+
+    @pytest.mark.parametrize("last", ["add_system", "box"])
+    async def test_what_the_block_prints_last_lands_above_the_last_frame(self, last: str):
+        """Printed as the block's last statement (a goodbye, a box that
+        ends), it landed under the app's last frame, below the dead prompt."""
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+
+        from tests.test_end_to_end import _RecordingOutput
+
+        output = _RecordingOutput(rows=12)
+        with create_pipe_input() as inp, create_app_session(input=inp, output=output):
+            session = ThinkingPromptSession()
+            async with session:
+                await asyncio.sleep(0.05)
+                if last == "add_system":
+                    session.add_system("Goodbye")
+                else:
+                    async with session.thinking(title="Saving") as box:
+                        box.append("Goodbye")
+        text = output.text()
+        assert text.rindex("Goodbye") < text.rindex("────"), text[-400:]
+
+    async def test_cancelled_while_its_last_prints_wait_it_still_leaves(self):
+        """Leaving lets the block's last prints run first (run_in_terminal).
+        Cancelled while one waited for the terminal (an earlier print's
+        cursor reply, over ssh), the cancel broke prompt_toolkit's chain of
+        terminal jobs, the app's exit waited for it forever, and the wait
+        for the app to stop took every later cancel: SIGKILL only."""
+        from prompt_toolkit.application import in_terminal
+
+        with piped_session() as (session, inp):
+
+            async def slow_terminal_job() -> None:
+                async with in_terminal():
+                    await asyncio.sleep(0.3)
+
+            async def block() -> None:
+                async with session:
+                    await asyncio.sleep(0.05)
+                    asyncio.ensure_future(slow_terminal_job())
+                    await asyncio.sleep(0)
+                    session.add_system("bye")
+
+            task = asyncio.ensure_future(block())
+            await asyncio.sleep(0.15)  # leaving, its flush waiting for the job
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=2)
+            assert done
+            assert not session.app.is_running
+            assert session._app_run is None
+
+    async def test_a_draft_the_app_sets_before_the_first_block_stays(self):
+        """The input line is the app's to fill (Stability): emptied as each
+        block started, a draft set before the first one went."""
+        from prompt_toolkit.enums import DEFAULT_BUFFER
+
+        with piped_session() as (session, inp):
+            buffer = session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)
+            buffer.text = "git status"
+            async with session:
+                assert buffer.text == "git status"
+                inp.send_text(ENTER)
+                assert await asyncio.wait_for(session.prompt_async(), timeout=2) == "git status"
+
+    async def test_an_outlived_querys_exit_stops_only_its_own_block(self):
+        """A query that called exit() and outlived its caller (cancelled
+        twice) stopped the next block once it unwound."""
+        release, cleaning = asyncio.Event(), asyncio.Event()
+
+        async def work() -> None:
+            session.exit()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await asyncio.shield(release.wait())
+
+        with piped_session() as (session, inp):
+            async with session:
+                caller = asyncio.ensure_future(session.query(work()))
+                await asyncio.sleep(0.05)
+                caller.cancel()
+                await cleaning.wait()
+                caller.cancel()
+                await asyncio.wait({caller})
+            async with session:
+                release.set()
+                await asyncio.sleep(0.1)  # the old query unwinds
+                assert session.app.is_running and not session.app.is_done
+                inp.send_text("next" + ENTER)
+                assert await asyncio.wait_for(session.prompt_async(), timeout=2) == "next"
+
+    async def test_each_block_starts_with_an_empty_prompt(self):
+        """A draft left at the prompt when a block ended was there when the
+        next one started: typing on gave "half a thoughthello". (Lines
+        queued with Enter went already.)"""
+        with piped_session() as (session, inp):
+            async with session:
+                inp.send_text("half a thought")
+                await wait_until(lambda: session._default_buffer.text == "half a thought")
+            async with session:
+                assert session._default_buffer.text == ""
+                inp.send_text("hello" + ENTER)
+                assert await asyncio.wait_for(session.prompt_async(), timeout=2) == "hello"
+
+    async def test_entering_again_after_entering_was_cancelled_runs_the_app(self):
+        """Cancelled as it entered, the block let go of the app before it
+        had stopped: entered again at once, the app wasn't running, and the
+        block couldn't be left."""
+        with piped_session() as (session, inp):
+
+            async def enter_and_leave() -> bool:
+                async with session:
+                    return session.app.is_running
+
+            async def retry() -> bool:
+                first = asyncio.create_task(enter_and_leave())
+                await asyncio.sleep(0)  # entering
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+                return await enter_and_leave()  # at once, in this task
+
+            assert await asyncio.wait_for(retry(), timeout=2) is True
+
+    async def test_entering_again_after_leaving_was_cancelled_runs_the_app(self):
+        """Cancelled as it waited for the app to stop, the block let go of
+        it before it had."""
+        with piped_session() as (session, inp):
+            inside = asyncio.Event()
+
+            async def enter_and_leave() -> bool:
+                async with session:
+                    inside.set()
+                    return session.app.is_running
+
+            async def retry() -> bool:
+                first = asyncio.create_task(enter_and_leave())
+                await inside.wait()  # first is leaving now: waiting for the app to stop
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+                return await enter_and_leave()  # at once, in this task
+
+            assert await asyncio.wait_for(retry(), timeout=2) is True
 
     async def test_the_welcome_prints_on_entering(self):
         with piped_session() as (session, inp):
@@ -712,6 +858,93 @@ class TestCancelOnce:
     or its caller being cancelled. Each Ctrl+C cancels again: the way out
     of a cleanup that hangs."""
 
+    async def test_an_outlived_querys_end_frees_the_slot_even_if_it_raises(self, monkeypatch, caplog):
+        """Ending a query that outlived its caller (its boxes echoed) could
+        raise: the slot stayed taken, every later query() refused. Nothing
+        awaits that ending, so its error is logged; left to the event loop,
+        prompt_toolkit stopped the app on "Press ENTER to continue"."""
+        started, cleaning, release = (asyncio.Event() for _ in range(3))
+        unhandled: list[object] = []
+
+        async def work() -> None:
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+
+        with piped_session() as (session, inp):
+            # What reaches the loop's handler is kept, not shown with its
+            # "Press ENTER" prompt: that waits on the piped input forever.
+            monkeypatch.setattr(session.app, "_handle_exception", lambda loop, context: unhandled.append(context))
+            failures = [OSError("the terminal is gone")]
+            real_cleanup = session._cleanup_after_handler
+
+            def cleanup(*args: object, **kwargs: object) -> None:
+                if failures:
+                    raise failures.pop()
+                real_cleanup(*args, **kwargs)  # type: ignore[arg-type]
+
+            async def body() -> None:
+                caller = asyncio.create_task(session.query(work()))
+                await started.wait()
+                caller.cancel()
+                await cleaning.wait()
+                caller.cancel()
+                await asyncio.gather(caller, return_exceptions=True)
+                monkeypatch.setattr(session, "_cleanup_after_handler", cleanup)
+                with caplog.at_level(logging.ERROR, logger="thinking_prompt"):
+                    release.set()
+                    await wait_until(lambda: session._foreground is None)
+                assert await session.query(asyncio.sleep(0, result="next")) == "next"
+
+            async def script(run: asyncio.Task[None]) -> None:
+                await finished(run)
+
+            await run_loop(session, body, script)
+        assert unhandled == []
+        errors = [r for r in caplog.records if r.exc_info and isinstance(r.exc_info[1], OSError)]
+        assert [str(r.exc_info[1]) for r in errors] == ["the terminal is gone"]  # type: ignore[index]
+
+    async def test_a_query_holds_the_slot_until_it_ends_when_its_caller_stops_waiting(self):
+        """Its caller cancelled twice (a timeout, then shutdown) stops
+        waiting for the cleanup; the session let go of the query with it,
+        and a second query ran while the first still cleaned up."""
+        started, cleaning, release, ended = (asyncio.Event() for _ in range(4))
+        seen: list[object] = []
+
+        async def work() -> None:
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+                ended.set()
+
+        with piped_session() as (session, inp):
+
+            async def body() -> None:
+                caller = asyncio.create_task(session.query(work()))
+                await started.wait()
+                caller.cancel()
+                await cleaning.wait()
+                caller.cancel()
+                await asyncio.gather(caller, return_exceptions=True)
+                with pytest.raises(RuntimeError, match="already running"):
+                    await session.query(asyncio.sleep(0))
+                release.set()
+                await ended.wait()
+                await asyncio.sleep(0)  # the query's task ends
+                seen.append(await session.query(asyncio.sleep(0, result="next")))
+
+            async def script(run: asyncio.Task[None]) -> None:
+                await finished(run)
+
+            await run_loop(session, body, script)
+        assert seen == ["next"]
+
     @staticmethod
     def _work(log: list[str], started: asyncio.Event, cleaning: asyncio.Event) -> Callable[[], Awaitable[None]]:
         async def work() -> None:
@@ -1152,6 +1385,38 @@ class TestConcurrent:
 
 
 class TestQueue:
+    @pytest.mark.parametrize("draft", ["", "dra"], ids=["empty", "a draft"])
+    async def test_up_recalls_the_last_queued_line_once_it_ran(self, draft: str):
+        """A queued line goes into the input history as it runs, and the
+        prompt's copy of the history was the one from when it was queued:
+        Up recalled the line before it. A draft typed meanwhile stays, its
+        cursor where it was."""
+        ran: list[str] = []
+        release = asyncio.Event()
+
+        async def handler(text: str) -> None:
+            ran.append(text)
+            if text == "one":
+                await release.wait()
+
+        with piped_session(input_while_busy="queue") as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("one" + ENTER)
+                await wait_until(lambda: ran == ["one"])
+                inp.send_text("two" + ENTER + draft + "\x1b[D")  # and the cursor left
+                await wait_until(lambda: list(session._queued) == ["two"] and session._default_buffer.text == draft)
+                await settled_renders(session)  # the prompt has reloaded its history: without "two"
+                release.set()
+                await wait_until(lambda: ran == ["one", "two"] and waiting_for_input(session))
+                buffer = session._default_buffer
+                assert (buffer.text, buffer.cursor_position) == (draft, max(len(draft) - 1, 0))
+                await settled_renders(session)  # the prompt reloads its history as it's redrawn
+                inp.send_text(UP)
+                await wait_until(lambda: buffer.text == "two")
+
+            await run_with(session, handler, script)
+
     @staticmethod
     def _loop(session: ThinkingPromptSession, ran: list[str], started: list[str], release: asyncio.Event):
         async def respond(text: str) -> None:

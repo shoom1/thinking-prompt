@@ -183,6 +183,21 @@ class TestOptionChecks:
         with pytest.raises(ValueError, match=message):
             ThinkingPromptSession(expand_key=key)
 
+    @pytest.mark.parametrize("key", ["c-c", "c-d", "enter", "c-m", "c-j", "<any>"])
+    def test_expand_key_isnt_one_of_the_sessions_own_keys(self, key):
+        """With expand_key="c-c", Ctrl+C expanded an overflowing box instead
+        of stopping the query, the status bar still saying it stops it."""
+        message = (
+            rf"^expand_key can't be {re.escape(repr(key))}: Ctrl\+C, Ctrl\+D and "
+            r"Enter are the session's own keys \(stop, exit, submit\)$"
+        )
+        with pytest.raises(ValueError, match=message):
+            ThinkingPromptSession(expand_key=key)
+
+    @pytest.mark.parametrize("key", ["c-o", "f5", "tab", "escape"])
+    def test_other_keys_are_the_callers_choice(self, key):
+        assert ThinkingPromptSession(expand_key=key)._expand_key == key
+
     @pytest.mark.parametrize("call,message", [
         (lambda s: s.start_thinking(border="no"), "border must be True or False (or None), got 'no'"),
         (lambda s: s.add_response("x", markdown="no"), "markdown must be True or False, got 'no'"),

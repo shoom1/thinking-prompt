@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, replace
 from typing import (
@@ -51,6 +52,7 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import AnyFormattedText, FormattedText
 from prompt_toolkit.formatted_text.base import OneStyleAndTextTuple
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import AnyContainer, Container, Float, HSplit, Window, to_container
 from prompt_toolkit.layout.containers import is_container
 from prompt_toolkit.styles import Style
@@ -84,6 +86,44 @@ if TYPE_CHECKING:
     from .session import ThinkingPromptSession
 
 logger = logging.getLogger(__name__)
+
+# A dialog takes no key until it has been drawn, nor while the typing going
+# on when it opened goes on: keys under this many seconds apart. Nobody
+# answers what they haven't seen (an approval opening as the user types on
+# would take a Space or Enter). The first key after a pause goes through.
+_SETTLE_SECONDS = 0.4
+
+# Keys a settling dialog lets through: Ctrl+C stops the query (and the
+# dialog with it), the rest aren't typing.
+_PASSED_KEYS = frozenset({
+    Keys.ControlC, Keys.SIGINT, Keys.CPRResponse,
+    Keys.Vt100MouseEvent, Keys.WindowsMouseEvent,
+})
+
+# Keys that move the cursor or the focus and answer nothing: a dialog lets
+# them through once drawn, while the typing goes on too, so the focus is
+# where the user put it when a key that answers comes after a pause.
+_MOVING_KEYS = frozenset({
+    Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
+    Keys.PageUp, Keys.PageDown, Keys.Tab, Keys.BackTab,
+})
+
+# Keys that, read with an Escape before them, make an Alt key, not typing:
+# xterm sends Alt+arrow as one sequence, read as Escape and the arrow.
+# Escape and a letter may be typing right after an Escape (the terminal
+# holds a lone Escape 0.5 s, and keys typed meanwhile come with it): that
+# stays Escape, the safe answer.
+_ALT_KEYS = frozenset({
+    Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
+    Keys.PageUp, Keys.PageDown, Keys.Delete, Keys.Insert,
+})
+
+# How long prompt_toolkit waits, after a key that starts a longer binding,
+# for the rest (its timeoutlen) while a dialog is open. Escape starts the
+# Alt keys: at its usual 1 s, Escape ended an edit 1.5 s after it was
+# pressed (the input's own 0.5 s to tell Escape from an escape sequence
+# comes first, and stays).
+_DIALOG_TIMEOUTLEN = 0.05
 
 
 @dataclass(frozen=True)
@@ -148,7 +188,8 @@ class ButtonConfig:
             raise TypeError(
                 "ButtonConfig handler must be a regular function, not async: "
                 "start async work from it (e.g. asyncio.ensure_future(...)) "
-                "and call dialog.set_result(...) when it's done."
+                "and call dialog.set_result(...) when it's done (a new Dialog "
+                "each show: it answers whichever show is open)."
             )
 
 
@@ -435,7 +476,10 @@ class Dialog:
         Set the dialog result and close the dialog.
 
         Call this from button handlers to close the dialog
-        and return a value.
+        and return a value. It answers the show that's open when it's
+        called (none: it does nothing): work that can finish after the
+        dialog closed (a check a button starts in a task) would answer
+        its next show, so give that work a new Dialog each time.
 
         Args:
             value: The value to return from show_dialog().
@@ -477,8 +521,13 @@ class Dialog:
         """Enter on a lone choice list, after it picks: click the first
         button, as Enter on it would; with no buttons, close with the pick.
         The buttons are read when pressed: they can be set after the dialog
-        is laid out."""
-        configs = self._button_configs()
+        is laid out. If reading them raises, that's reported as a click's
+        error is, and the dialog stays open."""
+        try:
+            configs = self._button_configs()
+        except Exception as exc:
+            self._report_button_error(exc)
+            return
         if configs:
             self._click_handler(configs[0])()
         else:
@@ -492,10 +541,17 @@ class Dialog:
         an error line; the dialog stays open and the session keeps running.
         """
         handler = cfg.handler
-        if handler is None:
-            return lambda: self.set_result(cfg.result)
+        # The opening this button belongs to: once its result is set, a
+        # press read before the dialog came down (two Enters in one read)
+        # does nothing; the handler doesn't run again.
+        opening = self._result_future
 
         def click() -> None:
+            if opening is not None and opening.done():
+                return
+            if handler is None:
+                self.set_result(cfg.result)
+                return
             try:
                 result = handler()
                 if inspect.isawaitable(result):
@@ -506,12 +562,28 @@ class Dialog:
                         "must be regular functions"
                     )
             except Exception as exc:
-                logger.error("Dialog button handler raised", exc_info=exc)
-                if self._manager is not None:
-                    detail = format_exception_detail(exc)
-                    self._manager._session.add_error(f"Dialog button error: {detail}")
+                self._report_button_error(exc)
 
         return click
+
+    def _report_button_error(self, exc: Exception) -> None:
+        """A button's click raised: logged with its traceback, and shown as
+        an error line; the dialog stays open."""
+        logger.error("Dialog button handler raised", exc_info=exc)
+        if self._manager is not None:
+            detail = format_exception_detail(exc)
+            self._manager._session.add_error(f"Dialog button error: {detail}")
+
+    def _is_open(self) -> bool:
+        """An opening is under way (in any session): its result isn't set."""
+        return self._result_future is not None and not self._result_future.done()
+
+    def _end_opening(self) -> None:
+        """The opening is over (answered, failed or abandoned): a result
+        set from now on answers nothing."""
+        if self._result_future is not None and not self._result_future.done():
+            self._result_future.cancel()
+        self._manager = None
 
     def _prepare(self, manager: DialogManager, placement: Placement = "box") -> asyncio.Future:
         """Prepare the dialog for showing (called by DialogManager): the
@@ -743,7 +815,14 @@ class DialogManager:
         self._session = session
         self._visible = False  # a dialog is open
         self._current_dialog: Dialog | None = None
+        # The open dialog has been drawn; the typing going on when it
+        # opened goes on (see _keys_held).
+        self._drawn = False
+        self._typed_on = False
+        # The app's own timeoutlen, put back when the dialog closes.
+        self._app_timeoutlen = 0.0
         self._injected = False
+        self._merged = False  # the dialogs' bindings merged with an app's own
         self._box = BoxPresenter(session)
         self._inline = InlinePresenter()
 
@@ -766,6 +845,12 @@ class DialogManager:
         with fields, ↑↓ scroll on the way between them: RowNavigator.step;
         on a widget, past its first and last lines: ScrollRegion.scrolls_past)."""
         kb = KeyBindings()
+
+        @kb.add("escape", Keys.Any, filter=Condition(self._alt_key))
+        def alt_key(event: Any) -> None:
+            """Alt+arrow (Escape and an arrow read together, as xterm sends
+            it) where nothing binds it: ignored, not read as Escape and an
+            arrow (Escape closed the dialog)."""
 
         @kb.add("escape", filter=Condition(lambda: self._visible))
         def handle_escape(event: Any) -> None:
@@ -851,6 +936,57 @@ class DialogManager:
             region.scroll(lines)
             region.page(pages)
 
+    def _keys_held(self) -> bool:
+        """Whether the key being read is dropped: a dialog is open that
+        hasn't been drawn yet (any key: it's typing going on, too), or the
+        typing going on when it opened goes on (no gap of _SETTLE_SECONDS
+        yet) and the key can answer it (moving keys go through). Ctrl+C
+        and what isn't typing (_PASSED_KEYS) go through."""
+        if not self._visible:
+            return False
+        keys = self._session.app.key_processor.key_buffer
+        if any(press.key in _PASSED_KEYS for press in keys):
+            return False
+        if not self._drawn:
+            self._typed_on = True
+            return True
+        if not self._typed_on:
+            return False
+        if self._session._since_last_key() >= _SETTLE_SECONDS:
+            self._typed_on = False  # a pause: the dialog takes keys from now on
+            return False
+        return not all(press.key in _MOVING_KEYS for press in keys)
+
+    def _alt_key(self) -> bool:
+        """Whether the keys being read are an Alt+arrow: Escape and a key
+        that can't be typing (_ALT_KEYS) read with it, a dialog open.
+        Escape alone (the start of one, waiting for the rest) counts, so
+        the arrow can come."""
+        if not self._visible:
+            return False
+        keys = self._session.app.key_processor.key_buffer
+        return len(keys) < 2 or keys[1].key in _ALT_KEYS
+
+    def _drop_pending_keys(self) -> None:
+        """Keys pressed before the dialog existed aren't for it: drop the
+        ones still on their way. The terminal holds a lone Escape 0.5 s,
+        and the prompt then waits for the key of an Alt key: an Escape
+        pressed at the prompt just before closed the dialog. They're typing
+        going on as it opens: the keys that answer wait for a pause. Replies
+        to the renderer's cursor requests go on."""
+        app = self._session.app
+        processor = app.key_processor
+        # The processor's keys came first (an Escape it holds for an Alt key).
+        pending = [*processor.key_buffer, *app.input.flush_keys()]
+        processor.key_buffer.clear()  # the processor's own list: cleared in place
+        replies = [press for press in pending if press.key == Keys.CPRResponse]
+        if len(replies) < len(pending):
+            self._typed_on = True
+            self._session._last_key_at = time.monotonic()
+        if replies:
+            processor.feed_multiple(replies)
+            processor.process_keys()
+
     def _key_pressed(self, key_processor: Any) -> None:
         """After each key: unless it scrolled the body past the cursor
         (PgUp/PgDn, ↑↓ on the way to a field), the body follows the cursor
@@ -859,30 +995,49 @@ class DialogManager:
         if region is not None:
             region.settle()
 
+    def _put_key_bindings_last(self) -> None:
+        """Put the dialogs' bindings last among the app's own, at each show:
+        of two bindings for one key the later wins, so a dialog's keys come
+        before ones the app added since (an Escape it bound at the prompt
+        no longer closed a dialog). App-level, so they're found from any
+        focus: a box dialog's frame is modal, and container bindings
+        outside it aren't. app.key_bindings stays a KeyBindings an app can
+        add to (the README's Stability promises it); one an app replaced
+        with something else is merged with them, once."""
+        app_kb = self._session.app.key_bindings
+        if isinstance(app_kb, KeyBindings):
+            for binding in self._key_bindings.bindings:
+                if any(b.handler is binding.handler for b in app_kb.bindings):
+                    app_kb.remove(binding.handler)
+                app_kb.add(
+                    *binding.keys,
+                    filter=binding.filter,
+                    eager=binding.eager,
+                    is_global=binding.is_global,
+                    save_before=binding.save_before,
+                    record_in_macro=binding.record_in_macro,
+                )(binding.handler)
+        elif app_kb is None:
+            self._session.app.key_bindings = self._key_bindings
+        elif not self._merged:
+            self._session.app.key_bindings = merge_key_bindings([app_kb, self._key_bindings])
+            self._merged = True
+
     def _inject_float_container(self) -> None:
         """Install the session's float layer (box dialogs, and any open
-        dialog's own floats such as a dropdown's menu) and the Escape
-        binding (one-time)."""
+        dialog's own floats such as a dropdown's menu), once."""
         if self._injected:
             return
 
         self._box.install()
 
-        # Merge key bindings with existing app key bindings
-        existing_kb = self._session.app.key_bindings
-        if existing_kb:
-            self._session.app.key_bindings = merge_key_bindings([
-                existing_kb,
-                self._key_bindings,
-            ])
-        else:
-            self._session.app.key_bindings = self._key_bindings
-
         self._injected = True
 
     def _settle_scrollbars(self, _app: object) -> None:
-        """After a draw: draw again if it changed whether a widget in the
+        """After a draw: the open dialog has been drawn (it takes keys,
+        see _keys_held); draw again if it changed whether a widget in the
         open dialog's body has something to scroll (OverflowScrollbar)."""
+        self._drawn = True
         dialog = self._current_dialog
         if dialog is not None and not all(bar.settled() for bar in dialog._scrollbars):
             self._session.app.invalidate()
@@ -902,7 +1057,8 @@ class DialogManager:
                 ended): only the running app can answer a dialog, so it
                 would wait forever. Also if a dialog is already being
                 shown: a second one would orphan the first one's result
-                future, leaving its awaiter hung forever. And when awaited
+                future, leaving its awaiter hung forever; or this dialog is
+                open in another session (its result is one show's). And when awaited
                 on another event loop than the session's (a thread's own):
                 nothing would wake it.
             EOFError: If the app exits while the dialog is open (e.g. one
@@ -959,8 +1115,16 @@ class DialogManager:
                 "it to close before showing another one (tasks that may "
                 "ask at the same moment can share an asyncio.Lock)."
             )
+        if dialog._is_open():
+            # Its result belongs to one opening: shown twice at once (on two
+            # sessions), a press in one would answer the other.
+            raise RuntimeError(
+                "This dialog is already open (in another session): one "
+                "opening at a time. Show a Dialog of its own there."
+            )
 
         self._inject_float_container()
+        self._put_key_bindings_last()
 
         # Everything after claiming the slot runs under the finally below:
         # if building or focusing the dialog raises (a bug in a custom
@@ -981,6 +1145,11 @@ class DialogManager:
                 target = self._inline.open(dialog, self._box.root).focus
 
             self._visible = True
+            self._app_timeoutlen = self._session.app.timeoutlen
+            self._session.app.timeoutlen = _DIALOG_TIMEOUTLEN
+            self._drawn = False
+            self._typed_on = self._session._since_last_key() < _SETTLE_SECONDS
+            self._drop_pending_keys()
             key_processor = self._session.app.key_processor
             key_processor.after_key_press += self._key_pressed
             self._session.app.after_render += self._settle_scrollbars
@@ -990,10 +1159,6 @@ class DialogManager:
                 self._session.app.layout.focus(target)
             except ValueError as exc:
                 raise ValueError(_nothing_to_focus(dialog)) from exc
-            # Keys typed before the first render find the dialog's key
-            # bindings (set on containers, not controls) through the parent
-            # links, which prompt_toolkit only refreshes when it redraws.
-            self._session.app.layout.update_parents_relations()
             self._session.app.invalidate()
 
             # Wait for result. If the app exits first, nobody can answer the
@@ -1020,8 +1185,11 @@ class DialogManager:
             # (Removing a handler that was never added does nothing.)
             self._session.app.key_processor.after_key_press -= self._key_pressed
             self._session.app.after_render -= self._settle_scrollbars
+            if self._visible:
+                self._session.app.timeoutlen = self._app_timeoutlen
             self._visible = False
             self._current_dialog = None
+            dialog._end_opening()
             self._box.close()
             self._inline.close()
             self._session.app.layout.focus(self._session._default_buffer)

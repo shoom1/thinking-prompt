@@ -137,7 +137,28 @@ which closes the stream, and the unanswered turn stays out of `history`.
 | Ctrl+C | Stop: cancel the running handler (lines queued behind it are dropped); at an idle prompt, clear the line and end the boxes nobody else will (see [When a Box Ends](#when-a-box-ends)); while your own loop is busy outside `query()`, nothing (`Busy`). Never exits |
 | Ctrl+D | Exit, at an empty, idle prompt: waiting for input, with no handler running (Ctrl+C stops one first) |
 
-Rebind Ctrl+T with `expand_key=` (see [Session Options](#session-options)).
+Rebind Ctrl+T with `expand_key=` (see [Session Options](#session-options)), to any key but the session's own: Ctrl+C, Ctrl+D and Enter.
+
+Your own keys go on `session.app.key_bindings`, a prompt_toolkit
+`KeyBindings`. They work at the prompt, while a handler runs and in a
+dialog (a dialog's own keys come first there):
+
+```python
+from prompt_toolkit.enums import DEFAULT_BUFFER
+from prompt_toolkit.key_binding import KeyBindings
+
+keys = session.app.key_bindings
+assert isinstance(keys, KeyBindings)  # typed as prompt_toolkit's any bindings
+
+@keys.add("c-r")
+def insert_last_command(event):
+    buffer = event.app.layout.get_buffer_by_name(DEFAULT_BUFFER)  # the input line
+    if buffer is not None:
+        buffer.insert_text("git status")
+```
+
+Ctrl+C, Ctrl+D and Enter bound there stop doing what the table says.
+
 An exit command such as `/exit` is your app's: end your loop on it (see
 [Your Own Loop](#your-own-loop)), or call `session.exit()` from a handler:
 the handler runs to its end, then the session stops. Called from anywhere
@@ -638,7 +659,13 @@ result = await session.show_dialog(Dialog(
 
 A button either returns a fixed `result` or runs a `handler`, which decides
 what happens: `set_result(...)` or `cancel()` closes the dialog, doing
-nothing keeps it open (e.g. while input is invalid). For a form, give the
+nothing keeps it open (e.g. while input is invalid). Once a show has its
+result, a press read before it comes down does nothing, and `set_result()`
+answers the show that's open when it's called:
+work a button starts in a task (a slow check) that can finish after the
+dialog closed would answer its next show, so make that a new `Dialog` each
+time. One show at a time, too: a dialog open in one session can't be shown
+in another. For a form, give the
 dialog `fields` and read what they hold with `dialog.values`; for other
 content, pass any prompt_toolkit container as `body`, or subclass `Dialog`
 and override `build_body()` / `get_buttons()`:
@@ -667,6 +694,20 @@ Escape closes any dialog and returns `None` (or the dialog's
 `escape_result`). To require a button press instead, pass
 `escapable=False` to `Dialog(...)`, or set `escapable = False` on a
 subclass.
+
+Nobody answers a dialog they haven't seen. It takes no keys until it has
+been drawn, and keys still on their way when it opened (an Escape pressed
+at the prompt) are dropped. While the typing that was going on when it
+opened goes on (keys under 0.4 s apart, the Enter that sent the line and
+the dropped keys among them), it drops the keys that answer (Enter, Space,
+Escape, letters, digits) and takes the ones that move (the arrows, Tab): a
+sentence typed on as an approval opens doesn't press its buttons, and the
+first key after a pause does, where the user moved to. Escape with an
+arrow read together (Alt+arrow) is ignored; Escape with a letter closes the
+dialog.
+
+A headless test that types at a dialog waits for it to be drawn, and
+types 0.4 s after the line that opened it.
 
 A `Dialog` has no buttons unless you give it some, and it needs something
 to take keyboard focus: at least one button, fields, or a focusable body (e.g. a
@@ -1054,7 +1095,17 @@ cover private names (one leading `_`), the modules inside the package
 (import from `thinking_prompt` itself), the prompt_toolkit style classes
 the style fields are applied to (`to_style_dict()` lists them), or what's
 inside `session.app`: that's prompt_toolkit's `Application`, and the
-layout the session builds in it can change in any release.
+layout the session builds in it can change in any release. Two ways in
+are covered: a key binding added to `session.app.key_bindings` works at
+the prompt, while a handler runs and in a dialog, and
+`session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` is the input line
+(see [Key Bindings](#key-bindings)).
+
+The texts the session prints and draws (hints, labels, its error lines)
+and the messages of the exceptions it raises aren't covered: match an
+exception's type, not its message. The `thinking_prompt` logger is. A
+0.5.x release doesn't raise the lowest version of a dependency or of
+Python: that comes in a new minor release, as a breaking change does.
 
 ## Upgrading from 0.4
 
@@ -1095,7 +1146,8 @@ removed:
 | `AppInfo` text that isn't a str (`version=1.0`; `name=HTML(...)` showed its repr), or a `welcome_message` that's a Rich object or formatted text itself | Strs (`version="1.0"`), and a str or a callable for `welcome_message` (`lambda: Panel(...)`; it may return formatted text now): anything else raises `ValueError` |
 | A dialog's `fields` or `buttons` that aren't a list or tuple of fields or `ButtonConfig`s, or `values=` that isn't a mapping (`values=[("k", 1)]` was ignored) | Raise `TypeError` when the dialog is made, or when it's shown for one set after |
 | `session.layout` | `session.app.layout` |
-| `session.default_buffer` | `session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` (prompt_toolkit's, `from prompt_toolkit.enums import DEFAULT_BUFFER`) |
+| `session.default_buffer` | `session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` (prompt_toolkit's, `from prompt_toolkit.enums import DEFAULT_BUFFER`; covered by [Stability](#stability)) |
+| `expand_key="c-c"`, `"c-d"` or `"enter"` (with `"c-c"`, Ctrl+C expanded a box instead of stopping the query) | Any other key: the session's own keys raise `ValueError` |
 | `StreamingContent`, `ThinkingHeader` | Drop them: write with a box's methods; the header comes from `thinking_title`, `spinner` and `spinner_position` |
 | `DEFAULT_STYLES` | `ThinkingPromptStyles.dark()`, the palette it held |
 | The default theme, the dark palette | The terminal's own colors: `theme="dark"` keeps 0.4's look, and `ThinkingPromptStyles()` is now the terminal theme (`.dark()` is the dark palette) |
