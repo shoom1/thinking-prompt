@@ -605,8 +605,9 @@ class ThinkingPromptSession:
         return self._dialog_manager is not None and self._dialog_manager._keys_held()
 
     def _since_last_key(self) -> float:
-        """Seconds since the last key was processed (a dialog that opens
-        as the user types holds its keys: DialogManager._keys_held)."""
+        """Seconds since the last key was processed, or dropped as a dialog
+        opened (a dialog that opens as the user types holds its keys:
+        DialogManager._keys_held)."""
         return time.monotonic() - self._last_key_at
 
     def _history_failed(self, exc: Exception) -> None:

@@ -698,12 +698,13 @@ subclass.
 Nobody answers a dialog they haven't seen. It takes no keys until it has
 been drawn, and keys still on their way when it opened (an Escape pressed
 at the prompt) are dropped. While the typing that was going on when it
-opened goes on (keys under 0.4 s apart, the Enter that sent the line among
-them), it drops the keys that answer (Enter, Space, Escape, letters,
-digits) and takes the ones that move (the arrows, Tab): a sentence typed on
-as an approval opens doesn't press its buttons, and the first key after a
-pause does, where the user moved to. Escape with an arrow read together
-(Alt+arrow) is ignored; Escape with a letter closes the dialog.
+opened goes on (keys under 0.4 s apart, the Enter that sent the line and
+the dropped keys among them), it drops the keys that answer (Enter, Space,
+Escape, letters, digits) and takes the ones that move (the arrows, Tab): a
+sentence typed on as an approval opens doesn't press its buttons, and the
+first key after a pause does, where the user moved to. Escape with an
+arrow read together (Alt+arrow) is ignored; Escape with a letter closes the
+dialog.
 
 A headless test that types at a dialog waits for it to be drawn, and
 types 0.4 s after the line that opened it.

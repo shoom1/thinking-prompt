@@ -2143,6 +2143,32 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
+    async def test_keys_on_their_way_as_it_opens_are_typing_going_on(self):
+        """Keys still on their way as it opened (an Escape the terminal
+        held; on Windows, piped keys already parsed) were dropped without
+        counting as typing: a Space right after the draw answered it."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(self.SETTLE * 1.5)  # the prompt idles...
+            inp.send_text(ESCAPE)  # ...then a key, held as it opens
+            await asyncio.sleep(0.05)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(" ")  # the typing goes on
+                await asyncio.sleep(self.SETTLE / 2)
+                assert answers == []
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
     async def test_an_escape_pressed_before_it_opened_doesnt_cancel_it(self):
         """The terminal holds a lone Escape 0.5 s, and the prompt then waits
         for an Alt key: an Escape pressed at the prompt just before a

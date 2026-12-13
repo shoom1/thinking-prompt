@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, replace
 from typing import (
@@ -970,13 +971,18 @@ class DialogManager:
         """Keys pressed before the dialog existed aren't for it: drop the
         ones still on their way. The terminal holds a lone Escape 0.5 s,
         and the prompt then waits for the key of an Alt key: an Escape
-        pressed at the prompt just before closed the dialog. Replies to
-        the renderer's cursor requests go on."""
+        pressed at the prompt just before closed the dialog. They're typing
+        going on as it opens: the keys that answer wait for a pause. Replies
+        to the renderer's cursor requests go on."""
         app = self._session.app
         processor = app.key_processor
-        pending = app.input.flush_keys()
+        # The processor's keys came first (an Escape it holds for an Alt key).
+        pending = [*processor.key_buffer, *app.input.flush_keys()]
         processor.key_buffer.clear()  # the processor's own list: cleared in place
         replies = [press for press in pending if press.key == Keys.CPRResponse]
+        if len(replies) < len(pending):
+            self._typed_on = True
+            self._session._last_key_at = time.monotonic()
         if replies:
             processor.feed_multiple(replies)
             processor.process_keys()
