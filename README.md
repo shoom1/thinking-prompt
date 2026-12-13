@@ -10,6 +10,9 @@ streaming what an AI model is thinking or doing as it happens. Use it for your
 own agent CLI, or any CLI that runs long tasks: thinking boxes, dialogs and
 form fields on a prompt that stays inline, in the terminal's scrollback.
 
+0.5 is the first Beta: code written for it runs on every 0.5.x release
+(see [Stability](#stability)).
+
 ![Demo](img/demo.gif)
 
 ## Features
@@ -20,6 +23,10 @@ form fields on a prompt that stays inline, in the terminal's scrollback.
 - **Several at once**: boxes run side by side, each finished on its own,
   ordered by `order=`.
 - **Animated header**: a spinner, and a title you can change while it runs.
+- **Your loop or a handler**: `run_async(handler)` calls your handler for
+  each line, or own the loop with `async with session:`, `prompt_async()`
+  and `query()`. Ctrl+C cancels the running work, not the app, and lines
+  typed meanwhile can queue.
 - **Dialogs**: yes/no, buttons, a choice list, a checklist or your own,
   drawn as a box or inline under the prompt.
 - **Form fields**: text, checkbox, select, dropdown, checklist, radio and
@@ -47,7 +54,8 @@ pip install "thinking-prompt[all]"
 ```
 
 Requires Python 3.10 or later; tested on 3.10–3.14. CI runs the tests on
-Linux, macOS and Windows; the UI is tested by hand in macOS terminals.
+Linux, macOS and Windows; the UI is tested by hand in macOS terminals. The
+session reads its keys from a terminal, not from piped input.
 
 ## Quick Start
 
@@ -84,13 +92,6 @@ if __name__ == "__main__":
 > handler for anything that takes time, and wrap blocking calls with
 > `await asyncio.to_thread(...)` so the UI stays responsive (see
 > [Threads](#threads) for what a thread may call).
-
-> **Note — handler errors.** An exception in a handler is shown as
-> `[ERROR] Handler error: KeyError: 'x'` and logged, with its traceback,
-> to the `thinking_prompt` logger. The library adds no log output of its
-> own; configure logging to see tracebacks — to a file, since stderr
-> would draw over the UI:
-> `logging.basicConfig(filename="app.log", level=logging.ERROR)`.
 
 ## Use with a model
 
@@ -129,13 +130,29 @@ if it's long) in the transcript above the answer. Ctrl+C cancels the handler,
 which closes the stream, and the unanswered turn stays out of `history`.
 `examples/claude_chat.py` is the whole program.
 
+## Concepts
+
+- **The session** (`ThinkingPromptSession`) runs inline in the terminal:
+  the prompt and a status bar at the bottom, and above them the
+  transcript, in the terminal's own scrollback.
+- **The transcript** is what the session printed: your input, answers
+  (`add_response()`), messages, and the boxes that ended.
+- **A thinking box** is a live area above the prompt that you write to
+  while work runs. When it ends, what it showed goes into the transcript.
+- **The query** is the work running for one input: the handler that
+  `run_async()` calls, or the coroutine you pass to `query()` in your own
+  loop. Ctrl+C cancels it, and the session goes on.
+
+Every class and method documents its options and errors in its
+docstring: `help(ThinkingPromptSession)`.
+
 ## Key Bindings
 
 | Key | Action |
 |-----|--------|
 | Ctrl+T | Expand/collapse all thinking boxes (while one is open) |
-| Ctrl+C | Stop: cancel the running handler (lines queued behind it are dropped); at an idle prompt, clear the line and end the boxes nobody else will (see [When a Box Ends](#when-a-box-ends)); while your own loop is busy outside `query()`, nothing (`Busy`). Never exits |
-| Ctrl+D | Exit, at an empty, idle prompt: waiting for input, with no handler running (Ctrl+C stops one first) |
+| Ctrl+C | Cancel the running handler or query, and the lines queued behind it; at an idle prompt, clear the line. Never exits |
+| Ctrl+D | Exit, at an empty prompt with nothing running (Ctrl+C stops it first) |
 
 Rebind Ctrl+T with `expand_key=` (see [Session Options](#session-options)), to any key but the session's own: Ctrl+C, Ctrl+D and Enter.
 
@@ -165,11 +182,9 @@ the handler runs to its end, then the session stops. Called from anywhere
 else (a task, a dialog's button), `exit()` stops the session at once,
 cancelling a running handler.
 
-## API Reference
+## Guide
 
 ### ThinkingPromptSession
-
-The main class for creating a thinking-enabled prompt session.
 
 ```python
 session = ThinkingPromptSession(
@@ -183,20 +198,10 @@ session = ThinkingPromptSession(
 )
 ```
 
-Every argument after `message` is keyword-only. Keys and the thinking
-header are under [Session Options](#session-options). Options are checked
-when they're passed (the session's here, a box's in `start_thinking()`, a
-field's or a dialog's when it's made): one of the wrong kind (a count
-that isn't an int, a flag that isn't `True` or `False`, text that isn't a
-str), out of range, or not one of its choices raises `ValueError`. An
-argument that isn't the kind of object it must be (a `Dialog` for
-`show_dialog()`, a dialog's fields and `ButtonConfig`s, a mapping for
-`values=`, a `Spinner`, an `AppInfo`, a theme name or
-`ThinkingPromptStyles`, a prompt_toolkit `History` or `Completer` for
-`history=` or `completer=`, a coroutine for `query()`, a function for a
-handler or a callback) raises `TypeError`.
-Options and a spinner's frames are a list or a tuple of strs: a set (its
-order changes from run to run) or a generator raises `ValueError`.
+Every argument after `message` is keyword-only; keys and the thinking
+header are under [Session Options](#session-options). Arguments are
+checked when they're passed, here and everywhere else: a bad value raises
+`ValueError`, and an object of the wrong kind `TypeError`.
 
 ### Thinking API
 
@@ -220,13 +225,9 @@ await asyncio.sleep(0.5)
 box.finish()
 ```
 
-To show text you already hold, pass a content callback instead. The box
-re-reads it while it's drawn (every 0.1 s). You can read such a box
-(`box.text` is what it shows), but writing to it raises `TypeError`. The
-callback returns a str: one that returns anything else, or raises, shows
-nothing, and its error is logged when it's first drawn, not at every
-redraw (so is a callable `message` or `status_text` that doesn't return
-text):
+To show text you already hold, pass a content callback instead: the box
+re-reads it every 0.1 s while it's drawn. `box.text` reads it, and
+writing to such a box raises `TypeError`:
 
 ```python
 status = {"line": "starting"}
@@ -237,51 +238,23 @@ box.finish()
 
 ### When a Box Ends
 
-A box's content is kept however it ends, echoed to the console as on a
-normal finish:
+A box's content is kept however it ends, and printed to the transcript as
+a normal finish prints it:
 
-- **Cancelled** (Ctrl+C, or the task that opened it is cancelled): the
-  content, then one `Operation cancelled...` line after all the boxes that
-  the cancel ended. A box of the running query (a handler, what `query()`
-  runs, and the tasks they start) gets its line when the query ends, and
-  only if the query ends cancelled (Ctrl+C, the app stopping): a cancel
-  the query catches, a tool's time limit (`asyncio.timeout()`,
-  `wait_for()`) say, or another task cancelling a job the query started
-  and waits for, says nothing.
-- **The handler raises**: the content, then the `[ERROR] Handler error: ...`
-  line. A query's error is raised by `query()`, after the content.
-- **Left open** by a task that returns (a handler, a query, a background
-  task): finished as `box.finish()` would, as it returns.
+- **Cancelled** (Ctrl+C, or its task is cancelled): the content, then one
+  `Operation cancelled...` line.
+- **The handler raises**: the content, then the error line. A query's
+  error is raised by `query()`, after the content.
+- **Left open** by a task that returns: finished as `box.finish()` would.
 
-A box belongs to the task that opened it. The session ends a box only when
-nobody else will: its task has ended, it was opened outside asyncio (from a
-thread), or the app's own task opened it (the task running the
-`async with session:` block, or `run_async()`, e.g. for a startup status
-box) and now waits for input. A box a live task is feeding is that task's
-to end.
+A box belongs to the task that opened it. The session ends it only when
+nobody else will: when that task ends, at Ctrl+C at an idle prompt, or at
+exit. A box a live task is still feeding is that task's to end.
 
-- **Its task ends:** the session finishes the boxes the task left open.
-- **A handler or a query ends:** the session also finishes the boxes opened
-  outside asyncio.
-- **Ctrl+C at an idle prompt** (one waiting for input): the session ends
-  the boxes nobody else will. If boxes that live tasks are feeding remain,
-  the status bar says `Background work is running — Ctrl+D exits` until
-  those boxes end or the next input is accepted.
-- **Exit:** the last frame leaves out the boxes and the status bar. The
-  boxes nobody else will end are echoed below it. A live task's box is
-  echoed when the task finishes it, or else when the task ends
-  (`asyncio.run` cancels leftover tasks at shutdown, so `Operation
-  cancelled...` follows).
-
-`box.is_finished` tells whether a box is done. Calling `finish()` again
-returns the same text without echoing it twice. Writes to a finished box are
-dropped, so `box.text` stays what `finish()` returned; the first one logs a
-warning to the `thinking_prompt` logger. `session.is_thinking` is True while
-any box is open, a background task's too, so it can be True at an idle
-prompt.
-
-Ctrl+T expands or collapses all open boxes together, and boxes start
-collapsed again once the last one finishes.
+`box.is_finished` tells whether a box is done. `finish()` again returns
+the same text without printing it twice, and writes to a finished box are
+dropped. `session.is_thinking` is True while any box is open, a background
+task's too. Ctrl+T expands or collapses all open boxes together.
 
 ### Your Own Loop
 
@@ -302,51 +275,27 @@ async with session:                        # the app runs until the block ends
 ```
 
 `prompt_async()` raises `EOFError` on Ctrl+D at an idle prompt, after
-`exit()`, and when stdin closes (its terminal closing, say); the block
-then ends normally, as `run_async()` does. Stdin closing stops the app at
-once, as `exit()` from outside the query does: a query still running is
-cancelled, and queued lines are dropped. The session reads a terminal, not
-piped input.
+`exit()`, and when stdin closes; the block then ends normally.
 
-`query()` runs one input's work as the query Ctrl+C cancels. Boxes it
-leaves open end with it. It returns the coroutine's result, or `None`
-after Ctrl+C or the app stopping (once the app has stopped, the coroutine
-isn't run), and lets its errors through. A loop that calls only `query()`,
-never `prompt_async()`, should stop on that `None` (or once
-`session.app.is_done`). Inside a query (or a handler),
-`prompt_async()` asks a follow-up question. A task that runs beside the
-input loop (a background job, a handler's task that outlives it) asks with
-a dialog instead: the prompt's next line belongs to the loop, and a line
-typed as a command shouldn't become an answer. `prompt_async()` raises
-`RuntimeError` while another task waits there.
+`query()` runs one input's work as the query: Ctrl+C cancels it, not the
+loop, and boxes it leaves open end with it. It returns the coroutine's
+result, or `None` if it was cancelled or the app stopped, and lets its
+errors through. Inside a query, `prompt_async()` asks a follow-up
+question. A task running beside the loop asks with a dialog instead: the
+prompt's next line belongs to the loop.
 
 To tell a finished query from a cancelled one, have the coroutine return
-a value (`None` then means cancelled), or do what depends on it finishing
-after its own `await`s: a cancelled coroutine never gets there.
-`examples/claude_chat.py` keeps a cancelled reply out of its history that
-way.
+a value: `None` then means cancelled. `examples/claude_chat.py` keeps a
+cancelled reply out of its history that way. Work your loop does itself,
+outside `query()`, can't be stopped by a key: run work you may need to
+stop with `query()`.
 
-Work your loop does itself, outside `query()`, keeps the session busy
-too, and no key stops it: Enter, Ctrl+C and Ctrl+D say `Busy`, and the
-boxes the loop opens stay its own. Run work you may need to stop (a
-startup connection, say) with `query()`: Ctrl+C cancels it.
-
-Keys typed before the app is up (while it imports and starts) are
-typeahead, as in a shell: the terminal holds them, and the session reads
-them first. Each line typed then is kept, and `prompt_async()` returns
-them in order, whatever `input_while_busy` says; a Ctrl+D typed then ends
-the loop once they're read (`prompt_async()` raises `EOFError`, and stops
-the app as `exit()` does). Keys typed once the UI shows follow the rules
-above and below.
-
+Lines typed while the app starts are kept and come first, as in a shell.
 A line typed while a query runs is refused by default (`Busy`). With
 `ThinkingPromptSession(input_while_busy="queue")` it waits under the
 prompt and runs next; Up on an empty prompt takes it back to edit, and
-Ctrl+C drops the queued lines with the query it stops. The
-queued lines take at most three rows: past that, the oldest two show
-with a count of the rest (`… 5 more queued`). A
-follow-up question takes the oldest queued line as its answer, as a
-terminal's typed-ahead input would.
+Ctrl+C drops the queued lines with the query it stops. A follow-up
+question takes the oldest queued line as its answer.
 
 `session.has_queued_input` is True while a queued line waits;
 `prompt_async()` returns it next, without waiting. So a loop can take
@@ -377,40 +326,18 @@ job = asyncio.create_task(respond(text))   # keep a reference to it
 job.add_done_callback(report)
 ```
 
-### Redraws
-
-The screen is redrawn only when something changes, never on a timer, so an
-idle prompt costs no CPU:
-
-- Writes to a box (`append`, `set_line`, `set_title`, ...)
-  redraw right away, from any thread; fast streams are capped at 30
-  redraws a second.
-- A spinner redraws at each frame (10 a second for the default) while its
-  box is shown; `ThinkingPromptSession(spinner=None)` turns the spinner off.
-- Text that can't say when it changes is re-read every 0.1 s while it's
-  shown: a content callback passed to `start_thinking()`, and a prompt
-  `message` or `status_text` given as a callable.
-- When the terminal changes size, the session repaints once the size
-  holds for 0.25 s: it clears the screen and scrollback and prints the
-  transcript again, as `set_theme(repaint=True)` does. A narrower window
-  re-wraps the UI's full-width rows, a shorter one pushes its top into
-  scrollback, and a terminal that re-wraps as it widens (many do) joins
-  rows back up, so the old frame can't be erased row by row. Shell
-  output from before the session, anything printed outside it (plain
-  `print()`) and entries `transcript_limit` dropped don't come back.
-
 ### Threads
 
 The session runs on its asyncio event loop, and its calls belong there,
 with two exceptions: a box's writes work from any thread, and so does
-`session.exit()` (it stops the app on the loop). A worker thread
-can stream into a box the loop opened (`append`, `set_line`, `clear`,
-`append_rich`, `set_line_rich`, `set_title`) and read it (`text`,
-`len(box)`, `is_finished`). Opening and finishing boxes, the `add_*`
-methods, `status_text`, dialogs, `prompt_async()` and `query()` run on
-the loop. Dialogs, `prompt_async()` and `query()`
-awaited on a thread's own event loop raise `RuntimeError`: hand them to the
-session's loop with `asyncio.run_coroutine_threadsafe(coro, loop)`.
+`session.exit()`. A worker thread can stream into a box the loop opened
+(`append`, `set_line`, `clear`, `append_rich`, `set_line_rich`,
+`set_title`) and read it (`text`, `len(box)`, `is_finished`). Opening and
+finishing boxes, the `add_*` methods, `status_text`, dialogs,
+`prompt_async()` and `query()` run on the loop. Dialogs, `prompt_async()`
+and `query()` awaited on a thread's own event loop raise `RuntimeError`:
+hand them to the session's loop with
+`asyncio.run_coroutine_threadsafe(coro, loop)`.
 
 Run the blocking part in a thread, and the rest after it, on the loop:
 
@@ -427,15 +354,10 @@ awaits, and the loop finishes the box.
 ### Long Content
 
 A collapsed box shows at most `max_lines` rows (session default:
-`thinking_max_lines`). When content overflows, the
-box keeps the **newest** rows under a `+N earlier lines... ctrl-t to
-expand` hint, so a stream stays visibly live, even mid-paragraph: a line
-longer than the box shows its end, and the hint counts it. A box with no
-row to spare for the hint (one row, or a narrow terminal where the hint
-wraps) shows just its newest rows. Ctrl+T expands the box to fit its content, up to
-the space the terminal has. When the box finishes, the console echo keeps
-what the box showed: the same end, cut to its rows at the terminal's
-width, with `...` in place of the hint.
+`thinking_max_lines`). When content overflows, it keeps the **newest**
+rows under a `+N earlier lines... ctrl-t to expand` hint, so a stream
+stays visibly live; Ctrl+T expands it. When the box finishes, the
+transcript keeps what it showed.
 
 A box keeps everything written to it, whatever it shows: Ctrl+T shows it
 all, and `box.text` returns it. For output with no end (a log, a long
@@ -482,12 +404,10 @@ that doesn't say.
 
 ### Multiple Thinking Boxes
 
-Run multiple boxes concurrently with independent lifecycles. Use `order` to control positioning (higher = closer to prompt).
-The boxes share the rows above the prompt: on a short screen they shrink,
-and the boxes that still don't fit are left off the top, farthest from the
-prompt first, as if scrolled off the screen (the prompt and the status bar
-always keep their rows). Keep the boxes open at once to what a terminal
-shows.
+Boxes run side by side, each finished on its own. `order` sets where a
+box sits (higher is closer to the prompt). They share the rows above the
+prompt: on a short screen they shrink, and the ones farthest from the
+prompt are left off the top.
 
 ```python
 # Task list pinned near the prompt
@@ -496,7 +416,7 @@ tasks.append_rich("[dim]  ○ Download[/dim]\n")
 tasks.append_rich("[dim]  ○ Process[/dim]\n")
 tasks.append_rich("[dim]  ○ Report[/dim]\n")
 
-# Step 1: separate detail box appears above the task list
+# Each step gets a detail box above the task list
 tasks.set_line_rich(0, "[bold cyan]  ⟳ Downloading…[/bold cyan]")
 dl = session.start_thinking(title="Download", max_lines=2)
 for pct in range(0, 101, 20):
@@ -504,58 +424,16 @@ for pct in range(0, 101, 20):
     await asyncio.sleep(0.3)
 dl.finish(echo=False)
 tasks.set_line_rich(0, "[green]  ✓ Download[/green]")
-
-# Step 2: another detail box
-tasks.set_line_rich(1, "[bold cyan]  ⟳ Processing…[/bold cyan]")
-proc = session.start_thinking(title="Process", max_lines=2)
-for i in range(5):
-    proc.set_line(0, f"  Batch {i+1}/5...")
-    await asyncio.sleep(0.4)
-proc.finish(echo=False)
-tasks.set_line_rich(1, "[green]  ✓ Process[/green]")
-
-# Finish task list
+# ... the other steps alike, then:
 tasks.finish(echo=False)
 ```
 
-### Rich/ANSI Content in Thinking Box
+### Styled Content and In-Place Updates
 
-Use `append_rich()` and `set_line_rich()` for styled content with [Rich markup](https://rich.readthedocs.io/):
-
-```python
-async with session.thinking(title="Processing") as box:
-    box.append_rich("[dim]  ○ Load data[/dim]\n")
-    box.append_rich("[dim]  ○ Transform[/dim]\n")
-
-    box.set_line_rich(0, "[bold cyan]  ⟳ Load data…[/bold cyan]")
-    box.set_title("Loading")
-    await asyncio.sleep(1)
-    box.set_line_rich(0, "[green]  ✓ Load data[/green]")
-
-    box.set_line_rich(1, "[bold cyan]  ⟳ Transform…[/bold cyan]")
-    box.set_title("Transforming")
-    await asyncio.sleep(1)
-    box.set_line_rich(1, "[green]  ✓ Transform[/green]")
-```
-
-Markup keeps its whitespace, so the newline above ends each task's line, and
-text wraps in the box like plain text. A Rich renderable such as a `Panel` or
-`Table` is laid out at the terminal's width.
-
-Output that's colored already (a tool's `--color=always`, `git log
---color`, `pytest --color=yes`) goes in a box made with
-`content_format="ansi"`: its escape codes show as colors, not as text
-(`^[[32mPASSED^[[0m`).
-
-```python
-async with session.thinking(title="pytest", content_format="ansi") as box:
-    async for line in proc.stdout:
-        box.append(line.decode(errors="replace"))
-```
-
-### Dynamic Titles & In-Place Updates
-
-Use `set_title()` to change the thinking header and `set_line()` to update lines in place:
+`append_rich()` and `set_line_rich()` take [Rich markup](https://rich.readthedocs.io/)
+or a renderable (a `Panel` or `Table` is laid out at the terminal's
+width), as in the task list above. `set_line()` replaces one line in place
+(`-1` is the last), and `set_title()` changes the header:
 
 ```python
 async with session.thinking(title="Downloading") as box:
@@ -566,12 +444,15 @@ async with session.thinking(title="Downloading") as box:
         await asyncio.sleep(0.02)
 ```
 
-`set_line()` and `set_line_rich()` replace one line, so their text must be one
-line: a newline in it, or markup that renders to several lines (a `Panel`, a
-`Table`), raises `ValueError`. Indices past the end add empty lines up to it.
-Lines are numbered as `len(box)` counts them, so `-1` is the last line, and a
-trailing newline ends a line rather than starting one. A negative index on an
-empty box raises `IndexError`.
+Output that's colored already (`pytest --color=yes`, `git log --color`)
+goes in a box made with `content_format="ansi"`, so its escape codes show
+as colors, not as text:
+
+```python
+async with session.thinking(title="pytest", content_format="ansi") as box:
+    async for line in proc.stdout:
+        box.append(line.decode(errors="replace"))
+```
 
 ### Output Methods
 
@@ -598,51 +479,34 @@ session.add_system("Connecting to server...")
 ```
 
 The four status messages take what `add_response()` takes, a str or
-formatted text: `add_error(HTML("<b>disk</b> full"))` shows in the error
-style with "disk" bold. For an exception, `add_error(str(exc))`.
+formatted text (`add_error(HTML("<b>disk</b> full"))`). For an exception,
+`add_error(str(exc))`.
 
-`status_text` and the prompt's `message` are checked when set: a value
-that isn't text (`status_text = 2`) raises `ValueError`.
-`session.status_text` reads back what you set, a Rich renderable too. While
-the session shows a hint in the status bar (`Busy — press Ctrl+C to
-cancel`), it still reads your text; setting a status replaces the hint.
+`session.status_text` reads back what you set, a Rich renderable too. The
+session sometimes shows a hint in its place (when Enter is pressed while
+a query runs, say); your status comes back when the hint no longer
+applies.
 
-A link, in markdown or Rich's `[link=…]` markup, shows its text and then
-its URL, `the docs (https://…)`. In the transcript, Rich lays it out with
-the text: a URL that doesn't fit at the end of a line moves whole to the
-next, for the terminal to open (one longer than a line is folded); a box
-wraps it at its edge, as it does any text. A link whose text is its URL
-shows it once, and one with no text its URL. A markdown table's links, and
-a Rich Panel's or Table's, are listed under it, a line each, since a cell
-cuts a long word. (A terminal hyperlink, OSC 8, would hide the URL where
-the terminal doesn't support them.) The `markdown_link` style is a link's
-text, and `markdown_link_url` its URL. Rich output, markdown and code reach the
-terminal with no escapes but colors, and plain text with no control
-characters but newlines and tabs, so text in them (a model's answer) can't
-set the window title or the clipboard.
+A link, in markdown or Rich's `[link=…]` markup, prints as its text and
+then its URL: `the docs (https://…)`. What the session prints reaches the
+terminal without control sequences other than colors, so text in it (a
+model's answer) can't set the window title or the clipboard.
 
-The session sometimes puts a hint in the status bar in place of your
-status: `Busy — press Ctrl+C to cancel` when Enter (or Ctrl+D) is pressed
-while a query runs; `Busy` alone when Enter, Ctrl+C or Ctrl+D is pressed
-while your loop is busy outside `query()`, where Ctrl+C has no query to
-cancel; `Nothing to stop — Ctrl+D exits` when Ctrl+C finds nothing to
-stop; and `Background work is running — Ctrl+D exits` (see [When a Box
-Ends](#when-a-box-ends)). Your status comes back
-once the hint no longer applies; a status you set meanwhile replaces the
-hint.
+### Errors and Logging
+
+An exception in a handler is shown as `[ERROR] Handler error: KeyError:
+'x'`, and logged with its traceback to the `thinking_prompt` logger. The
+library adds no log output of its own. To see tracebacks, configure
+logging to a file, since stderr would draw over the UI:
+`logging.basicConfig(filename="app.log", level=logging.ERROR)`.
 
 ### Dialogs
 
-Dialogs open over a running session: call them from an input handler,
-inside `async with session:`, or from a task started while the session
-runs. On a session that isn't running they raise `RuntimeError`. If the
-session exits while a dialog is open, its last frame leaves the dialog
-out, and awaiting it raises `EOFError`, as `prompt_async()` does. A dialog the running query (a handler, or what
-`query()` runs) awaits, itself or through the tasks it awaits, is cancelled
-with it instead: the session stopping cancels the query. A query Ctrl+C
-already cancelled isn't cancelled again, so a dialog in its cleanup gets
-`EOFError`. Your own loop catches it around a dialog the loop awaits, as
-around `prompt_async()`.
+Dialogs open over a running session: from an input handler, inside
+`async with session:`, or from a task started while it runs. On a session
+that isn't running they raise `RuntimeError`. If the session stops while
+one is open, awaiting it raises `EOFError`, as `prompt_async()` does (a
+dialog the running query awaits is cancelled with the query instead).
 
 One dialog is open at a time: opening another while one is open raises
 `RuntimeError`. Background tasks that may ask at the same moment (two tool
@@ -683,17 +547,14 @@ result = await session.show_dialog(Dialog(
 ```
 
 A button either returns a fixed `result` or runs a `handler`, which decides
-what happens: `set_result(...)` or `cancel()` closes the dialog, doing
-nothing keeps it open (e.g. while input is invalid). Once a show has its
-result, a press read before it comes down does nothing, and `set_result()`
-answers the show that's open when it's called:
-work a button starts in a task (a slow check) that can finish after the
-dialog closed would answer its next show, so make that a new `Dialog` each
-time. One show at a time, too: a dialog open in one session can't be shown
-in another. For a form, give the
-dialog `fields` and read what they hold with `dialog.values`; for other
-content, pass any prompt_toolkit container as `body`, or subclass `Dialog`
-and override `build_body()` / `get_buttons()`:
+what happens: `set_result(...)` or `cancel()` closes the dialog, and doing
+nothing keeps it open (while input is invalid, say). `set_result()`
+answers the show that's open when it's called, so if a button starts work
+that can finish after the dialog closed, make a new `Dialog` each time.
+For a form, give the dialog `fields` and read what they hold with
+`dialog.values`; for other content, pass any prompt_toolkit container as
+`body`, or subclass `Dialog` and override `build_body()` /
+`get_buttons()`:
 
 ```python
 from thinking_prompt import ButtonConfig, Dialog, TextField
@@ -720,87 +581,28 @@ Escape closes any dialog and returns `None` (or the dialog's
 `escapable=False` to `Dialog(...)`, or set `escapable = False` on a
 subclass.
 
-Nobody answers a dialog they haven't seen. It takes no keys until it has
-been drawn, and keys still on their way when it opened (an Escape pressed
-at the prompt) are dropped. While the typing that was going on when it
-opened goes on (keys under 0.4 s apart, the Enter that sent the line and
-the dropped keys among them), it drops the keys that answer (Enter, Space,
-Escape, letters, digits) and takes the ones that move (the arrows, Tab): a
-sentence typed on as an approval opens doesn't press its buttons, and the
-first key after a pause does, where the user moved to. Escape with an
-arrow read together (Alt+arrow) is ignored; Escape with a letter closes the
-dialog.
+A dialog takes no keys until it has been drawn, and while the typing that
+was going on as it opened continues, it ignores the keys that answer it
+(Enter, Space, Escape, letters, digits): a sentence typed on as an
+approval opens can't answer it. The first key after a pause goes through. A headless test
+that types at a dialog waits for it to be drawn, and types 0.4 s after
+the line that opened it.
 
-A headless test that types at a dialog waits for it to be drawn, and
-types 0.4 s after the line that opened it.
+A `Dialog` needs something to take keyboard focus: a button, a field, or
+a focusable body (a `TextArea`, say). Otherwise `show_dialog()` raises
+`ValueError`. Its other options are in `help(Dialog)`.
 
-A `Dialog` has no buttons unless you give it some, and it needs something
-to take keyboard focus: at least one button, fields, or a focusable body (e.g. a
-`TextArea`, closed with Escape). Otherwise `show_dialog()` raises
-`ValueError`. Other options: `escape_result`, `escapable`, `width` (box
-only: columns, or `"full"`; never fewer than the buttons take in one row,
-where the terminal has the columns), `max_height`, `fields`,
-`align_values`.
-
-**A box's buttons** are as wide as their labels need (12 columns at
-least), in one row under the body. When the terminal is too narrow for
-that row, they wrap onto as many rows as they need, in order; ←→ go
-through them in that order, across rows, and Tab as ever. A label wider
-than the box is cut with `…` (two long ones alike at the start, such as
-paths in one folder, can then look the same: `choice_dialog()`'s list
-suits long options better).
-
-**Where a box sits.** Under the prompt, above the status bar: where an inline
-dialog would be. When the rest of the screen takes rows (a thinking box, a
-longer prompt), the box shares them as an inline dialog does: it takes the
-rows it gets and scrolls the rest. Only when those are fewer than its title, one row and its buttons
-need is it centered over the screen.
-
-**Long content scrolls.** A dialog is never taller than the terminal (less
-the prompt's rows), nor than `max_height` rows if you pass it — counting the
-whole dialog: title, borders, buttons, hint. (A box is at least its frame,
-one body row and its buttons' rows tall, whatever `max_height` says.) What doesn't fit scrolls: the
-body, text and fields alike, scrolls as one (with one scrollbar in a box)
-and follows the cursor, the buttons under it. ↑↓ read what's around the
-fields on the way: on the first field, ↑ scrolls up through the text above
-it a line at a time, and ↓ back down to it before moving on; a field further
-away than the rows shown is reached a line at a time too, so nothing between
-is skipped. A prompt_toolkit widget in a `body` (a `RadioList`, a `TextArea`)
-keeps its own arrow keys; past its first and last lines they read the text
-around it the same way. Such a widget scrolls with the rest of the body, on
-its scrollbar: its own scrollbar shows only while it has something to
-scroll itself (alone in a dialog too short for it). Any
-other key brings the cursor back into view. PgUp/PgDn page, where the
-keyboard has them. Every helper takes `max_height=`.
-
-**Small terminals.** A box dialog that can't fit the terminal at all
-(narrower than a 12-column button or a fixed-width widget in its body, or
-shorter than its frame, buttons and one body row) shows a short notice in
-its place, with the size it needs. Keys still
-reach the hidden dialog: Esc cancels it and Enter presses its focused button. It comes back as soon as the
-terminal is big enough.
-
-**Upgrading from 0.3:** `DialogConfig` and `BaseDialog` were removed.
-
-| 0.3 | 0.4 |
-|---|---|
-| `DialogConfig(title, body, buttons, ...)` | `Dialog(title, body, buttons, ...)` |
-| `class MyDialog(BaseDialog)` | `class MyDialog(Dialog)` |
-| `get_buttons()` returning `("OK", handler)` | `ButtonConfig("OK", handler=handler)` |
-| `escape_result = _UNSET` | `escapable = False` |
-| `BaseDialog` subclass relying on its default OK button | `buttons = (ButtonConfig("OK"),)` |
-| `Dialog(height=N)` | `max_height=N`: the dialog sizes to its content, up to N rows |
-| `top` on a dialog subclass | Drop it: a box sits under the prompt, where an inline dialog would (a subclass's `top` attribute is ignored) |
-| `SettingsDialog(title, items, ...)`, `show_settings_dialog(title, items, ...)` | `Dialog(title, fields=items, buttons=..., width=60)`: see Form fields |
-| `SettingsItem`, `InlineSelectItem`, `DropdownItem`, `CheckboxItem`, `TextItem` | `Field`, `SelectField`, `DropdownField`, `CheckboxField`, `TextField` (frozen; same attributes) |
-| A settings dialog's changed-values result | Compare `dialog.values` with your config, or `config.update(values)` |
-| `can_cancel=False` | One Done button and `escapable=False` |
-| Ctrl+S in a settings dialog | Removed: Tab (or ↓ inline) to the Save button |
+A dialog that doesn't fit scrolls: ↑↓ read its body line by line, and
+PgUp/PgDn page where the keyboard has them. `max_height=` caps its rows
+(every helper takes it). A box dialog's buttons wrap onto more rows on a
+narrow terminal, and a terminal too small for the box shows a notice with
+the size it needs until it's big enough.
 
 ### Inline dialogs
 
-Any dialog can also be drawn inline: rows under the prompt, above the status
-bar, in the rows a box dialog would take, but laid out as plain rows instead of a bordered box. Its buttons become a numbered list:
+Any dialog can also be drawn inline: plain rows under the prompt, above
+the status bar, where a box dialog would sit. Its buttons become a
+numbered list:
 
 ```
  Delete 3 files?
@@ -847,14 +649,8 @@ dialog.buttons = [ButtonConfig("Done", handler=lambda: dialog.set_result(dialog.
 values = await session.show_dialog(dialog)   # {"tools": [], "mode": "fast", "theme": "dark"}
 ```
 
-A body that doesn't fit scrolls with ↑↓ (and PgUp/PgDn), and the hint line
-says so while it overflows; the actions stay under it. A form's rows, and
-the actions, each scroll within 12 rows, following the cursor, unless
-`max_height` says otherwise (a text body takes the rows the terminal has).
-`width` applies to box dialogs only.
-
-Dialogs need a running session; to ask something before
-`run_async()` starts or after it ends, use prompt_toolkit's own `choice()`
+`width` applies to box dialogs only. To ask something before the session
+starts or after it ends, use prompt_toolkit's own `choice()`
 (prompt_toolkit 3.0.52 or later).
 
 ### Form fields
@@ -890,14 +686,11 @@ if values is not None:
 ```
 
 A field missing from `values=` starts at its `default`. A `TextField`
-shows any value as its text (a port number, say), and once the user has
-edited it (Enter on its row, then Enter to keep, even unchanged) it comes
-back as a `str`: convert it where you store it. Each show starts
-afresh from `values=` (read again then) or the defaults, so a dialog can be
-kept and shown again: it picks up what Save put in `config`, and an edit the
-user cancelled is gone. Fields are frozen, so a list of them can be a
-subclass's `fields` class attribute (`MySettings(values=config)`). Keys must
-be unique.
+shows any value as text (a port number, say), and once edited it comes
+back as a `str`: convert it where you store it. Each show starts afresh
+from `values=` or the defaults, so a dialog can be kept and shown again.
+Fields are frozen, so a list of them can be a subclass's `fields` class
+attribute.
 
 | Field | Shows | Keys |
 |---|---|---|
@@ -907,52 +700,21 @@ be unique.
 | `CheckboxField` | `true` / `false` | Space, Enter or ←→ to toggle |
 | `ChecklistField` | One `[x]` option per line; value: the checked ones, in option order | ↑↓ between options, Space/Enter to toggle |
 | `RadioField` | One `(•)` option per line; value: the picked one | ↑↓ between options, Space/Enter to pick |
-| `ChoiceField` | A radio list that looks like prompt_toolkit's `choice()`, with no marks: the pick in the accent color (bold), the cursor a `❯` that, unlike `choice()`'s, doesn't pick; value: the picked one | ↑↓ between options, Space/Enter to pick. As a dialog's only field (with nothing in the body taking focus), Enter also presses the first button, or with no buttons closes the dialog with the pick |
+| `ChoiceField` | A list like prompt_toolkit's `choice()`: no marks, the pick in the accent color; value: the picked one | ↑↓ between options, Space/Enter to pick. As a dialog's only field, Enter also presses the first button |
 
-Every field takes `key`, `label`, `description` and `default`. A check,
-radio or choice list with no label and no description shows just its options.
-A field keeps its `options` (and a checklist its `default`, a sequence of
-options: `()` for none) as a tuple of its own, so changing the list you
-passed doesn't change the field. Options are strs, at least one, each
-listed once, and a default is one of them (or `None`): anything else raises
-`ValueError` when the field is made, and so do a `key`, `label` or
-`description` that isn't a str. `button_dialog()`, `choice_dialog()` and
-`checklist_dialog()` check their options and default the same way, as
-`Dialog` its `title` (a str) and `body` (text or a container; formatted
-text with a style prompt_toolkit can't use, such as an ANSI color over
-255, raises `ValueError` as in `add_response()`), and `ButtonConfig` its
-`text` and `style`. A button's `style` is a prompt_toolkit style string
-(`"bg:ansired fg:ansiwhite bold"`, not Rich's `"bright_red"`): one
-prompt_toolkit can't use raises `ValueError` when the button is made
-(`dim` needs prompt_toolkit 3.0.52 or later). In a
-box it colors the button in every theme, focused or not, and focus swaps
-its colors (reverse video): that Delete is white on red, and red on white
-when focused. Give it both colors: a text color alone is drawn on the
-theme's button color (`fg:ansired` is red on gray in the dark theme, hard
-to read either way). Inline, it colors the action's row, and the `❯`
-shows focus. A `Dialog` subclass's own
-`title`, `body`, `buttons` and `escapable` (class attributes, or
-properties), and
-attributes set after a dialog is made, are checked when it's shown; a
-subclass's own `fields` when it's made too, since the form is built from
-them then. A callable body whose result isn't text draws nothing (logged
-once), as a callable `status_text` does.
+Every field takes `key`, `label`, `description` and `default`; options
+are a list or tuple of distinct strs (`help()` on a field lists its
+checks). In a box, ↑↓ move a row at a time and Tab / Shift+Tab a field at
+a time; inline, one cursor walks the rows and the actions.
+`align_values` places the values: after the longest label (`"labels"`,
+the default), at the row's right edge (`"right"`), or at a column you
+give.
 
-**Keys:** in a box, ↑↓ move a row at a time and Tab / Shift+Tab a field at a
-time (Tab on to the buttons after the last field, Shift+Tab from the buttons
-back to it; a radio or choice list is always entered at its picked option).
-Inline, one cursor walks the rows and the actions.
-
-**Aligning values:** values start two columns after the longest label or
-description (`align_values="labels"`, the default), so descriptions don't run
-under them; a description too long to leave room for the widest value still
-does. Check, radio and choice lists, whose labels and descriptions sit on
-rows of their own, don't count. `align_values="right"` puts values at the row's
-right edge, and a number starts them at that column, cutting longer labels with
-`…`.
-When a row is short of width, its label is cut first (down to 3 columns), then
-a dropdown or text field gives up its padding, and only then is the value
-itself cut with `…`. A box with no `width` is as wide as its fields' rows.
+A button's `style` is a prompt_toolkit style string
+(`"bg:ansired fg:ansiwhite bold"`, not Rich's `"bright_red"`). Give it
+both colors: a text color alone is drawn on the theme's button color. In
+a box, focus swaps the button's colors; inline, the style colors the
+action's row.
 
 ### Session Options
 
@@ -976,14 +738,19 @@ session = ThinkingPromptSession(
 ```
 
 A `Spinner` is its frames and the seconds each is shown:
-`Spinner(("◐", "◓", "◑", "◒"), interval=0.15)`. The frames are a list or a
-tuple of strs; one frame (`("●",)`) makes a static mark.
+`Spinner(("◐", "◓", "◑", "◒"), interval=0.15)`; one frame (`("●",)`) makes
+a static mark.
 
-**Upgrading from 0.3:** full screen (Ctrl+E with
-`AppInfo(fullscreen_enabled=True)`) was removed: drop `fullscreen_enabled=`
-and `fullscreen_key=`. `switch_to_fullscreen()`, `switch_to_prompt()` and
-`is_fullscreen` are gone too. Ctrl+T shows thinking boxes in full, and the
-terminal's own scrollback holds the transcript.
+When the terminal is resized, the session clears the screen and its
+scrollback and prints the transcript again, as `set_theme(repaint=True)`
+does. Shell output from before the session, and anything printed outside
+it (plain `print()`), doesn't come back. The transcript is unbounded by
+default, and a repaint takes about 2 ms per markdown answer; for long
+sessions, bound it:
+
+```python
+session = ThinkingPromptSession(transcript_limit=1000)  # max transcript entries
+```
 
 ### AppInfo
 
@@ -1001,10 +768,8 @@ session = ThinkingPromptSession(app_info=app_info)
 ```
 
 `welcome_message` can also be a callable, called each time the banner
-prints, returning a string, a Rich renderable or formatted text (HTML,
-ANSI, FormattedText). Leave `app_info` out for no banner. An empty message
-(`""`, or a callable returning `""` or `None`) prints nothing. `name` and
-`version` are strs: anything else raises `ValueError`.
+prints, returning a str, a Rich renderable or formatted text. Leave
+`app_info` out for no banner.
 
 ## Theming
 
@@ -1025,20 +790,15 @@ session = ThinkingPromptSession(theme="dark")   # or "light", "mono", "terminal"
 - `mono` — attributes only (bold/italic/reverse), rendered without color
 
 A fixed palette assumes the terminal's background: `light` on a dark
-terminal (or `dark` on a light one) is hard to read. `NO_COLOR` drops the
-colors of any theme; selections, the focused button and scrollbar thumbs
-then show in reverse video, as they do in `mono`.
+terminal (or `dark` on a light one) is hard to read. `NO_COLOR`
+(non-empty, see no-color.org) drops the colors of any theme, keeping bold
+and italic; selections and the focused button then show in reverse video,
+as they do in `mono`.
 
 Custom themes are `ThinkingPromptStyles` instances (`theme=` accepts them
-too). All element styles derive from the `color_*` tokens, so overriding
-tokens restyles the whole UI consistently. An empty token (`""`) is the
-terminal's own color, in dialogs and menus too. A selection (the current
-completion, a dropdown's pick) shows `color_accent` on `color_bg_selected`,
-and the focused button `color_accent_button` behind its label (white or
-black, whichever reads better on it); with those empty, both show in
-reverse video. A box button with its own `ButtonConfig` style keeps its
-colors when focused, swapped. Derivation happens at render time, so
-tweaking a built-in theme works too:
+too). Every element's style derives from the `color_*` tokens, so
+overriding tokens restyles the whole UI; an empty token (`""`) is the
+terminal's own color. Tweak a built-in theme with `dataclasses.replace`:
 
 ```python
 import dataclasses
@@ -1048,15 +808,11 @@ styles = dataclasses.replace(ThinkingPromptStyles.light(), color_accent="#c2410c
 session = ThinkingPromptSession(theme=styles)
 ```
 
-Element fields you set explicitly (e.g. `error_message="fg:ansired bold"`,
-in prompt_toolkit's style format) win over the tokens;
-`styles.to_style_dict()` shows the resolved result. The `markdown_*` fields
-are Rich style strings (`markdown_link="bold red on white"`), since Rich
-draws markdown: Rich's `red` is the terminal's red, prompt_toolkit's is
-`#ff0000`. A field the session can't use (a style neither can parse, a
-`color_depth` that isn't a `ColorDepth` or `None`, a `code_theme` that
-isn't a str) raises `ValueError` naming it when the session takes the
-theme (`theme=`, `set_theme()`).
+Element fields you set explicitly (`error_message="fg:ansired bold"`, in
+prompt_toolkit's style format) win over the tokens;
+`styles.to_style_dict()` shows the result. The `markdown_*` fields are
+Rich style strings (`markdown_link="bold red on white"`), since Rich draws
+markdown.
 
 Code highlighting — fenced code in markdown and `add_code()` alike —
 follows the theme's `code_theme`: `"ansi_dark"` by default, the
@@ -1072,37 +828,8 @@ session.set_theme("dark", repaint=True)  # also clears and re-prints the transcr
 
 With `repaint=True`, markdown and code blocks re-render from source in the
 new theme; output from `add_rich()` and raw ANSI keeps its original colors.
-
-`session.styles` is the theme in use: the instance you passed (not a
-copy), or the built-in one. Changing a field on it shows nothing until
-`session.set_theme(session.styles)`; to tweak the theme, make a new one
-with `dataclasses.replace(session.styles, ...)` and pass it to
-`set_theme()`.
-
-`NO_COLOR` (non-empty, checked at startup — see no-color.org) forces
-colorless rendering regardless of theme, while keeping bold/italic.
-
-**Upgrading from 0.3:** style settings that did nothing were removed.
-
-| 0.3 | 0.4 |
-|---|---|
-| `ThinkingPromptSession(styles=s)` | `ThinkingPromptSession(theme=s)` |
-| `SettingsDialog(..., styles=...)` | Removed with the settings dialog (see Form fields). |
-| `setting_*` style fields (`setting_label`, `setting_value_true`, ...) | `field_*` (`field_label`, `field_value_true`, ...); the `setting-*` classes are `field-*` |
-| `assistant_prefix`, `select_value`, `user_separator` | Removed: no component drew with them. |
-| `checkbox_mark` (styled nothing) | Now styles the `[x]` / `(•)` marks of check and radio lists. |
-
-Bound transcript growth for long sessions:
-
-```python
-session = ThinkingPromptSession(transcript_limit=1000)  # max transcript entries
-```
-
-The transcript is unbounded by default. A repaint (a resize that settles,
-`set_theme(repaint=True)`) prints it all again, and renders each markdown
-answer again when the width changed: about 2 ms an answer, so 1,000 hold
-the UI for about 2 s. A limit keeps that short, and the entries past it
-don't come back after a repaint.
+`session.styles` is the theme in use: to change it, make a new one with
+`dataclasses.replace(session.styles, ...)` and pass it to `set_theme()`.
 
 ## Stability
 
@@ -1141,7 +868,8 @@ Python: that comes in a new minor release, as a breaking change does.
 ## Upgrading from 0.4
 
 0.5 settles the API before the stability promise above. Renamed and
-removed:
+removed (coming from 0.3? Its notes are in the
+[0.4 README](https://github.com/shoom1/thinking-prompt/blob/v0.4.1/README.md)):
 
 | 0.4 | 0.5 |
 |---|---|
@@ -1152,11 +880,8 @@ removed:
 | `box.finish(echo_to_console=...)`, `session.thinking(echo_to_console=...)` | `echo=...` |
 | `add_to_history=` on `finish()` or `thinking()` | Drop it: `echo` alone decides (printed and kept for repaints, or neither) |
 | A flag passed by position: `box.finish(False)` (0.4's `add_to_history`), `set_theme(theme, True)` | By name: `box.finish(echo=...)`, `set_theme(theme, repaint=True)` |
-| A flag given as `0`/`1` or a str (`thinking_echo="no"` turned echo on) | `True` or `False`: anything else raises `ValueError` |
-| A dialog `title` that isn't a str (`HTML(...)` showed in a box, not inline), `title=None`, `ButtonConfig(style=None)` | A str (`""` for none): anything else raises `ValueError` |
-| `add_error()`, `add_warning()`, `add_success()` given something that isn't text: `add_error(exc)` printed `str(exc)` (`HTML(...)`, which printed its repr, is now shown formatted) | A str or formatted text (`add_error(str(exc))`): anything else raises `ValueError` |
-| A box title that isn't a str (`thinking_title=`, `title=`, `set_title()`): `set_title(None)` cleared it | A str (`""` for none; `title=None` still means the session's `thinking_title`): anything else raises `ValueError` |
-| `Spinner("abc")` (three frames), or frames that aren't strs | A list or tuple of strs (`("|",)` for one frame): anything else raises `ValueError` |
+| Arguments of the wrong kind that 0.4 took: a flag given as `0`/`1` or a str (`thinking_echo="no"` turned echo on); a title that isn't a str (`set_title(None)`, a dialog's `title=None`, `ButtonConfig(style=None)`); `Spinner("abc")`; options, or a checklist's default, as a set or a generator; an option field without `options=`; a `history=` or `completer=` that isn't a prompt_toolkit `History` or `Completer` subclass; a dialog's `fields`, `buttons` or `values=` of the wrong kind | They raise `ValueError` or `TypeError`. Pass `True` or `False`; strs (`""` for no title; a box's `title=None` still means `thinking_title`); a list or tuple (`("|",)` for one spinner frame); prompt_toolkit's own classes |
+| `add_error()`, `add_warning()`, `add_success()` given something that isn't text: `add_error(exc)` printed `str(exc)` | A str or formatted text (`add_error(str(exc))`): anything else raises `ValueError` |
 | A dataclass field passed by position, past a form field's `key` and `label`, a button's `text` and a spinner's `frames`: `TextField("name", "Name", "Shown to others")`, `ButtonConfig("OK", "ok")`, `Spinner(frames, 0.2)`, `AppInfo("MyApp")` | By name: `description=...`, `result=...`, `interval=...`, `name=...`; every field of `AppInfo` and `ThinkingPromptStyles` |
 | `box.get_content()` | `box.text` |
 | `session.set_status(x)` | `session.status_text = x` (a Rich renderable too) |
@@ -1170,15 +895,11 @@ removed:
 | `Dialog(width=0)`, `Dialog(width=-1)` (or a subclass's `width`) | `width=None` (fit the content), `width="full"` |
 | A field's `options`: the list you passed | A tuple of the field's own (`list(field.options)` for a list) |
 | Options that aren't strs (`SelectField(..., options=[1, 2, 3])` returned the int), no options, an option listed twice, or a default that isn't an option (`values=` too) | Strs (`[str(n) for n in ...]`, and `int()` the value back), at least one, each once, and a default among them or `None`: the rest raise `ValueError` |
-| Options, or a checklist's default, as a set or a generator | A list or a tuple (`sorted(options)` for a set): the rest raise `ValueError` |
-| An option field without `options=` (`SelectField("k", "Level")` drew no options; `ChoiceField` raised `ValueError`) | `options=` is required: leaving it out raises `TypeError` |
 | An `AppInfo` changed after it's made (`app_info.welcome_message = ...`) | `AppInfo` is frozen, as `ButtonConfig` and the fields are: pass a callable `welcome_message`, called each time the banner prints (at start and at `clear()`) |
-| A `history=` or `completer=` that isn't a prompt_toolkit `History` or `Completer` (an object with their methods) | A subclass of them (`prompt_toolkit.history.History`, `prompt_toolkit.completion.Completer`): anything else raises `TypeError` |
-| `AppInfo` text that isn't a str (`version=1.0`; `name=HTML(...)` showed its repr), or a `welcome_message` that's a Rich object or formatted text itself | Strs (`version="1.0"`), and a str or a callable for `welcome_message` (`lambda: Panel(...)`; it may return formatted text now): anything else raises `ValueError` |
-| A dialog's `fields` or `buttons` that aren't a list or tuple of fields or `ButtonConfig`s, or `values=` that isn't a mapping (`values=[("k", 1)]` was ignored) | Raise `TypeError` when the dialog is made, or when it's shown for one set after |
+| `AppInfo` text that isn't a str (`version=1.0`), or a `welcome_message` that's a Rich object or formatted text itself | Strs (`version="1.0"`), and a str or a callable for `welcome_message` (`lambda: Panel(...)`) |
 | `session.layout` | `session.app.layout` |
 | `session.default_buffer` | `session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` (prompt_toolkit's, `from prompt_toolkit.enums import DEFAULT_BUFFER`; covered by [Stability](#stability)) |
-| `expand_key="c-c"`, `"c-d"` or `"enter"` (with `"c-c"`, Ctrl+C expanded a box instead of stopping the query) | Any other key: the session's own keys raise `ValueError` |
+| `expand_key="c-c"`, `"c-d"` or `"enter"` | Any other key: the session's own keys raise `ValueError` |
 | `StreamingContent`, `ThinkingHeader` | Drop them: write with a box's methods; the header comes from `thinking_title`, `spinner` and `spinner_position` |
 | `DEFAULT_STYLES` | `ThinkingPromptStyles.dark()`, the palette it held |
 | The default theme, the dark palette | The terminal's own colors: `theme="dark"` keeps 0.4's look, and `ThinkingPromptStyles()` is now the terminal theme (`.dark()` is the dark palette) |
