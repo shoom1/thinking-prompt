@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - 2026-10-17
 
-Many changes here are breaking: entries marked **Breaking** need code changes, and the README's "Upgrading from 0.3" notes show the replacements.
+Many changes here are breaking: entries marked **Breaking** need code changes, and the "Upgrading from 0.3" notes in the [0.4 README](https://github.com/shoom1/thinking-prompt/blob/v0.4.1/README.md) show the replacements.
 
 ### Added
 

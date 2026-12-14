@@ -1342,7 +1342,9 @@ class ThinkingPromptSession:
             content: The response: a str, or formatted text ((style, text)
                 pairs, such as a FormattedText, or HTML or ANSI).
             markdown: If True, render the str as markdown via Rich. Falls
-                back to plain text if Rich is not installed.
+                back to plain text if Rich is not installed. A link prints
+                as its text and then its URL, ``the docs (https://…)``; a
+                table's links are listed under it, a line each.
 
         Raises:
             ValueError: If content is neither a str nor formatted text (a
