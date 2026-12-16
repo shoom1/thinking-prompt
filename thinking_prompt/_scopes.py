@@ -154,6 +154,14 @@ def call_in(scope: Scope, fn: Callable[[], T]) -> T:
     return context_in(scope).run(fn)
 
 
+def innermost_opening_of(dialog: Dialog) -> Opening | None:
+    """The innermost opening of ``dialog`` in the chain, if any."""
+    for scope in reversed(chain()):
+        if isinstance(scope, Opening) and scope.dialog is dialog:
+            return scope
+    return None
+
+
 class Opening(Scope):
     """One show_dialog(). Entered when it claims the slot; available once
     it has been drawn as itself and the quiet time has then passed with no
@@ -363,6 +371,10 @@ class KeyGate:
         return drop
 
     def _at_dialog(self, opening: Opening, head: KeyPress, pressed: float) -> bool:
+        if not opening.is_open:
+            # G5: its result is set and the cleanup hasn't run: it takes
+            # no key, a moving one included.
+            return True
         if not opening.shown:
             # G3: not drawn as itself. Not drawn yet, every key is typing
             # going on; under a notice, a key answers what isn't on screen.

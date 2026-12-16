@@ -415,3 +415,13 @@ async def test_a_held_keys_press_time_allows_for_the_clocks_tick(monkeypatch):
     gate.watch(held)  # type: ignore[arg-type]
     held.flush_keys()
     assert gate.drops() is False
+
+
+async def test_a_dialog_whose_result_is_set_takes_no_keys():
+    """G5: the result is set, the cleanup hasn't run: a moving key is dropped too."""
+    opening = _opening()
+    opening.drawn(itself=True)
+    assert opening.state is State.AVAILABLE
+    assert not _drops(opening, Keys.Tab)
+    opening.answer("x")
+    assert _drops(opening, Keys.Tab)

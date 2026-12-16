@@ -58,7 +58,7 @@ from prompt_toolkit.layout.containers import is_container
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Label
 
-from ._scopes import _ALT_KEYS, Opening, chain
+from ._scopes import _ALT_KEYS, Opening, call_in, chain, innermost_opening_of
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .dialog_box import BoxPresenter
 from .dialog_inline import InlinePresenter, InlineView
@@ -455,13 +455,17 @@ class Dialog:
 
         Call this from button handlers to close the dialog
         and return a value. It answers the show that's open when it's
-        called (none: it does nothing): work that can finish after the
-        dialog closed (a check a button starts in a task) would answer
-        its next show, so give that work a new Dialog each time.
+        called (none: it does nothing), except from work an earlier show
+        of this dialog started (a button handler and the tasks it
+        starts): that answers nothing, so a check that finishes after
+        the dialog closed can't answer its next show.
 
         Args:
             value: The value to return from show_dialog().
         """
+        earlier = innermost_opening_of(self)
+        if earlier is not None and earlier is not self._opening:
+            return
         if self._opening is not None:
             self._opening.answer(value)
 
@@ -531,7 +535,7 @@ class Dialog:
                 self.set_result(cfg.result)
                 return
             try:
-                result = handler()
+                result = handler() if opening is None else call_in(opening, handler)
                 if inspect.isawaitable(result):
                     if hasattr(result, "close"):
                         result.close()
@@ -551,10 +555,6 @@ class Dialog:
         if self._manager is not None:
             detail = format_exception_detail(exc)
             self._manager._session.add_error(f"Dialog button error: {detail}")
-
-    def _is_open(self) -> bool:
-        """An opening is under way (in any session): its result isn't set."""
-        return self._opening is not None and self._opening.is_open
 
     def _prepare(self, manager: DialogManager, placement: Placement = "box") -> Opening:
         """Prepare the dialog for showing (called by DialogManager): the
@@ -1110,12 +1110,14 @@ class DialogManager:
                 "it to close before showing another one (tasks that may "
                 "ask at the same moment can share an asyncio.Lock)."
             )
-        if dialog._is_open():
-            # Its result belongs to one opening: shown twice at once (on two
-            # sessions), a press in one would answer the other.
+        if dialog._opening is not None:
+            # Its result belongs to one opening, until that has exited: shown
+            # twice (on two sessions, or while the last is closing), an
+            # answer to one would reach the other.
             raise RuntimeError(
-                "This dialog is already open (in another session): one "
-                "opening at a time. Show a Dialog of its own there."
+                "This dialog is still open or closing (here or in another "
+                "session): one opening at a time. Wait for its show_dialog() "
+                "to return, or show a Dialog of its own."
             )
 
         self._inject_float_container()

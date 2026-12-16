@@ -3683,7 +3683,7 @@ class TestOneOpeningAtATime:
             await wait_until(lambda: dialog_rendered(a))
             b_keys.send_text("go" + ENTER)
             await wait_until(lambda: "B" in results)
-            assert "already open" in results["B"]
+            assert "still open or closing" in results["B"]
             assert not dialog_open(b)
             a_keys.send_text(ENTER)
             await wait_until(lambda: results.get("A") is True)
@@ -3691,6 +3691,59 @@ class TestOneOpeningAtATime:
             for session, _ in sessions.values():
                 session.exit()
             await asyncio.wait_for(asyncio.gather(*tasks), timeout=2)
+
+    async def test_a_dialog_closing_in_one_session_is_refused_in_another(self):
+        """O7 (o7_two_sessions): B's show_dialog() got a CancelledError nobody sent."""
+        with create_pipe_input() as ia, create_pipe_input() as ib:
+            with create_app_session(input=ia, output=DummyOutput()):
+                a = ThinkingPromptSession()
+            with create_app_session(input=ib, output=DummyOutput()):
+                b = ThinkingPromptSession()
+            async with a, b:
+                d = Dialog("Q", "pick", [ButtonConfig("One", result="one")])
+                ta = asyncio.create_task(a.show_dialog(d))
+                await wait_until(lambda: dialog_rendered(a))
+                d.set_result("one")
+                # Awaited here, not through wait_for (a task of its own would
+                # start after A's cleanup): it starts before A's task resumes.
+                with pytest.raises(RuntimeError, match="still open or closing"):
+                    await b.show_dialog(d)
+                assert await asyncio.wait_for(ta, timeout=2) == "one"
+
+    async def test_a_late_set_result_from_an_earlier_opening_answers_nothing(self):
+        """O9-3's remainder: a check a button started answered the next opening."""
+        release = asyncio.Event()
+        results: list[Any] = []
+        dialog = Dialog("Check", "Run it?")
+
+        async def late() -> None:
+            await release.wait()
+            dialog.set_result("late")
+
+        dialog.buttons = [ButtonConfig("Check", handler=lambda: asyncio.ensure_future(late()) and None)]
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ENTER)  # the check starts
+                await asyncio.sleep(0.05)
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: len(results) == 1)
+                await wait_until(lambda: dialog_rendered(session))
+                release.set()
+                await asyncio.sleep(0.05)
+                assert dialog_open(session)
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: len(results) == 2)
+                assert results == [None, None]
+
+            await run_with(session, handler, script)
 
 
 class TestDialogLifetime:
