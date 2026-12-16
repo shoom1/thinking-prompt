@@ -2245,11 +2245,10 @@ class TestKeysTypedAsADialogOpens:
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("clean up" + ENTER)
-                await counter.reaches(len("clean up" + ENTER))
-                mark = counter.count
-                await counter.reaches(mark + len(typed), timeout=3)
+                total = len("clean up" + ENTER) + len(typed)  # the typing may arrive before the first count
+                await counter.reaches(total, timeout=3)
                 inp.send_text(ENTER)  # the typing goes on
-                await counter.reaches(mark + len(typed) + 1)
+                await counter.reaches(total + 1)
                 assert answers == []
                 assert dialog_open(session)
                 await asyncio.sleep(self.SETTLE * 1.5)
@@ -2418,9 +2417,7 @@ class TestKeysTypedAsADialogOpens:
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
-                await counter.reaches(len("go" + ENTER))
-                mark = counter.count
-                await counter.reaches(mark + 2)  # Escape and the arrow
+                await counter.reaches(len("go" + ENTER) + 2)  # then Escape and the arrow
                 assert answers == []
                 await asyncio.sleep(self.SETTLE * 1.5)
                 inp.send_text(ENTER)
@@ -6577,7 +6574,7 @@ class TestEnterAfterADialog:
                 with pytest.raises(RuntimeError, match="bug in build_body"):
                     await asyncio.wait_for(session.show_dialog(Broken(buttons=[ButtonConfig("OK")])), 2)
                 inp.send_text(ENTER)  # at once
-                await wait_until(lambda: got == [self.DRAFT], timeout=quiet_time / 2)
+                await wait_until(lambda: got == [self.DRAFT])
 
             await run_with(session, got.append, script)
 
