@@ -2402,6 +2402,30 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
+    @pytest.mark.parametrize(("placement", "alt_key"), [("box", "\x1b[1;3C"), ("inline", "\x1b[1;3B")])
+    async def test_an_alt_arrow_at_a_settling_dialog_moves_nothing(self, placement: str, alt_key: str):
+        """R5-S5 (p8_alt_settle): the Escape was dropped alone and the arrow moved the focus to No."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            at_own_draw(session, inp, alt_key)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session(dialog_placement=placement) as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await counter.reaches(len("go" + ENTER))
+                mark = counter.count
+                await counter.reaches(mark + 2)  # Escape and the arrow
+                assert answers == []
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
     @pytest.mark.parametrize("placement", ["box", "inline"])
     async def test_a_choice_moved_to_while_it_settles_is_picked(self, placement: str):
         picks: list[Any] = []
@@ -2590,6 +2614,33 @@ class TestDialogEscape:
                 inp.send_text(ESCAPE)
                 await wait_until(lambda: not dialog_open(session))
                 assert session.app.timeoutlen == usual  # the prompt's Alt keys as before
+
+            await run_with(session, handler, script)
+
+    async def test_a_two_key_binding_works_while_a_dialog_is_open(self):
+        """O8 / E4: the dialog's 50 ms wait for an Alt key's rest cut Ctrl+X Ctrl+K short."""
+        fired: list[int] = []
+
+        async def handler(text: str) -> None:
+            pass
+
+        with piped_session() as (session, inp):
+            session.app.key_bindings.add("c-x", "c-k")(lambda event: fired.append(1))
+            shown: asyncio.Future[Any] | None = None
+
+            async def script(run: asyncio.Task[None]) -> None:
+                nonlocal shown
+                shown = asyncio.ensure_future(session.message_dialog("Note", "Hi"))
+                try:
+                    await wait_until(lambda: dialog_rendered(session))
+                    inp.send_text("\x18")
+                    await asyncio.sleep(0.15)
+                    inp.send_text("\x0b")
+                    await wait_until(lambda: fired == [1])
+                    assert dialog_open(session)
+                finally:
+                    inp.send_text(ESCAPE)
+                    await asyncio.wait_for(shown, timeout=3)
 
             await run_with(session, handler, script)
 

@@ -251,7 +251,7 @@ class KeyGate:
         head = processor.key_buffer[0]
         if self._decided is not None and self._decided[0] is head:
             return self._decided[1]
-        drop = self._decide(head, time.monotonic())
+        drop = self._decide(head, self._tail(head, processor), time.monotonic())
         self._decided = (head, drop)
         return drop
 
@@ -260,13 +260,28 @@ class KeyGate:
         self._decided = None
         self._dropped_tails = []
 
-    def _decide(self, head: KeyPress, now: float) -> bool:
+    def _tail(self, head: KeyPress, processor: Any) -> KeyPress | None:
+        """The key read with an Escape (an Alt key): the next one queued,
+        which prompt_toolkit parsed with it. Dropping the Escape alone left
+        the arrow to move the focus."""
+        if head.key != Keys.Escape or not processor.input_queue:
+            return None
+        following: KeyPress = processor.input_queue[0]
+        return None if following.key in _PASSED_KEYS else following
+
+    def _decide(self, head: KeyPress, tail: KeyPress | None, now: float) -> bool:
+        if any(head is t for t in self._dropped_tails):  # G6: the rest of a dropped Alt key
+            self._dropped_tails = [t for t in self._dropped_tails if t is not head]
+            return True
         if head.key in _PASSED_KEYS:  # G1: Ctrl+C, and what isn't typing
             return False
         top = self._top()
+        drop = False
         if isinstance(top, Opening):
-            return self._at_dialog(top, head, pressed=now)
-        return False
+            drop = self._at_dialog(top, head, pressed=now)
+        if drop and tail is not None:  # G6: dropped whole
+            self._dropped_tails.append(tail)
+        return drop
 
     def _at_dialog(self, opening: Opening, head: KeyPress, pressed: float) -> bool:
         if not opening.shown:

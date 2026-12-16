@@ -227,7 +227,7 @@ async def test_a_draw_once_it_is_closed_changes_nothing():
 
 def _drops(opening: Opening, key: Keys | str) -> bool:
     """Whether the key gate, a dialog's opening on top, drops ``key`` read alone."""
-    processor = SimpleNamespace(key_buffer=[KeyPress(key)])
+    processor = SimpleNamespace(key_buffer=[KeyPress(key)], input_queue=[])
     gate = KeyGate(SimpleNamespace(key_processor=processor), lambda: opening)  # type: ignore[arg-type]
     return gate.drops()
 

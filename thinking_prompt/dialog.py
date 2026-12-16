@@ -88,11 +88,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# How long prompt_toolkit waits, after a key that starts a longer binding,
-# for the rest (its timeoutlen) while a dialog is open. Escape starts the
-# Alt keys: at its usual 1 s, Escape ended an edit 1.5 s after it was
-# pressed (the input's own 0.5 s to tell Escape from an escape sequence
-# comes first, and stays).
+# How long prompt_toolkit waits, after an Escape, for the rest of an Alt key
+# (its timeoutlen) while a dialog is open; after other keys it keeps its own.
+# Escape starts the Alt keys: at its usual 1 s, Escape ended an edit 1.5 s
+# after it was pressed (the input's own 0.5 s to tell Escape from an escape
+# sequence comes first, and stays).
 _DIALOG_TIMEOUTLEN = 0.05
 
 
@@ -950,7 +950,16 @@ class DialogManager:
     def _key_pressed(self, key_processor: Any) -> None:
         """After each key: unless it scrolled the body past the cursor
         (PgUp/PgDn, ↑↓ on the way to a field), the body follows the cursor
-        again, so any other key brings the cursor back into view."""
+        again, so any other key brings the cursor back into view. Also the
+        wait for the rest of a binding: short after an Escape (the start of
+        an Alt key), the app's own after any other key, so two-key bindings
+        aren't cut short."""
+        app = self._session.app
+        keys = key_processor.key_buffer
+        app.timeoutlen = (
+            _DIALOG_TIMEOUTLEN if keys and keys[0].key == Keys.Escape
+            else self._app_timeoutlen
+        )
         region = self._region()
         if region is not None:
             region.settle()
@@ -1129,7 +1138,6 @@ class DialogManager:
                 target = self._inline.open(dialog, self._box.root).focus
 
             self._app_timeoutlen = self._session.app.timeoutlen
-            self._session.app.timeoutlen = _DIALOG_TIMEOUTLEN
             timeout_set = True
             self._drop_pending_keys()
             key_processor = self._session.app.key_processor
