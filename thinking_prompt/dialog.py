@@ -1194,5 +1194,7 @@ class DialogManager:
                 dialog._opening = None
                 dialog._manager = None
             self._session._gate.forget()
+            # The prompt starts its phases over: Enter waits (G9).
+            self._session._prompt.reenter()
 
         return result

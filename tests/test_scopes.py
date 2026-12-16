@@ -16,6 +16,7 @@ from thinking_prompt import ButtonConfig, Dialog, _scopes
 from thinking_prompt._scopes import (
     KeyGate,
     Opening,
+    PromptScope,
     QuietTimer,
     Scope,
     State,
@@ -425,3 +426,51 @@ async def test_a_dialog_whose_result_is_set_takes_no_keys():
     assert not _drops(opening, Keys.Tab)
     opening.answer("x")
     assert _drops(opening, Keys.Tab)
+
+
+def test_a_prompt_starts_available():
+    prompt = PromptScope()
+    assert prompt.state is State.AVAILABLE
+    assert prompt.is_available
+
+
+async def test_a_reentered_prompt_holds_until_a_key_other_than_enter(monkeypatch):
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.05)
+    prompt = PromptScope()
+    prompt.reenter()
+    assert prompt.state is State.ENTERED
+    assert not prompt.is_available
+    prompt.key_typed(submits=False)
+    assert prompt.state is State.AVAILABLE
+    await asyncio.sleep(0.2)
+    assert prompt.state is State.AVAILABLE
+
+
+async def test_a_reentered_prompt_is_available_after_the_quiet_time(monkeypatch):
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.05)
+    prompt = PromptScope()
+    prompt.reenter()
+    assert prompt.state is State.ENTERED
+    await asyncio.sleep(0.2)
+    assert prompt.state is State.AVAILABLE
+
+
+async def test_enter_at_a_reentered_prompt_restarts_its_quiet_time(monkeypatch):
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.1)
+    prompt = PromptScope()
+    prompt.reenter()
+    await asyncio.sleep(0.06)
+    prompt.key_typed(submits=True)
+    await asyncio.sleep(0.06)  # 0.12 after the re-entry: it would be available but for the Enter
+    assert prompt.state is State.ENTERED
+    await asyncio.sleep(0.3)
+    assert prompt.state is State.AVAILABLE
+
+
+async def test_a_prompt_whose_exit_comes_stays_exited(monkeypatch):
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.05)
+    prompt = PromptScope()
+    prompt.reenter()
+    prompt.exit()
+    await asyncio.sleep(0.2)
+    assert prompt.state is State.EXITED

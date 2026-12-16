@@ -58,7 +58,7 @@ from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.styles import BaseStyle, DynamicStyle, Style, merge_styles
 
-from ._scopes import KeyGate, Scope
+from ._scopes import KeyGate, PromptScope, Scope
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .app_info import AppInfo
 from .display import Display
@@ -528,6 +528,7 @@ class ThinkingPromptSession:
         self.app = self._create_application()
         # Decides whether the key being read is dropped (the eager binding
         # in _create_key_bindings): from the scope on top of the screen.
+        self._prompt = PromptScope()
         self._gate = KeyGate(self.app, self._on_top)
         self.app.key_processor.after_key_press += self._key_read
         if _is_rich_renderable(status_text):
@@ -605,11 +606,11 @@ class ThinkingPromptSession:
 
     def _on_top(self) -> Scope | None:
         """The scope on top of the screen, which the keys go to: the open
-        dialog's opening, else None."""
+        dialog's opening, else the prompt."""
         manager = self._dialog_manager
         if manager is not None and manager._opening is not None:
             return manager._opening
-        return None
+        return self._prompt
 
     def _history_failed(self, exc: Exception) -> None:
         """Storing a line in the input history raised: logged each time,
@@ -894,6 +895,8 @@ class ThinkingPromptSession:
         @kb.add("enter", filter=has_focus(DEFAULT_BUFFER))
         def accept_input(event: KeyPressEvent) -> None:
             """Accept input, or refuse it when nobody is waiting for it."""
+            if not self._prompt.is_available:
+                return  # held after a dialog: no hint, the draft stays
             # Refused input stays in the buffer, untouched: if we accepted,
             # the text would be echoed and the buffer cleared, but nobody
             # would pick it up — it would just vanish. The check runs here,
@@ -1649,6 +1652,8 @@ class ThinkingPromptSession:
         """
         if self._app_run is not None:
             raise RuntimeError("The session is already running")
+        self._prompt.exit()
+        self._prompt = PromptScope()  # each block starts with the prompt available
         self._print_welcome()
         self._app_task = asyncio.current_task()
         self._typeahead = self._typeahead_ending = self._typed_eof = False

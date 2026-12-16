@@ -263,6 +263,49 @@ class Opening(Scope):
         self._timer.cancel()
 
 
+class PromptScope(Scope):
+    """The prompt's hold after a dialog above it exits. It starts available.
+    When a dialog exits it starts its phases over: entered, then available
+    once a key other than Enter is typed, or the quiet time passes with no
+    key. Typing and moving keys always go through; only Enter waits, so an
+    Enter tapped twice to answer a dialog doesn't send the draft under it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.state = State.AVAILABLE
+        self._timer = QuietTimer(self._quiet)
+
+    @property
+    def is_available(self) -> bool:
+        return self.state is State.AVAILABLE
+
+    def reenter(self) -> None:
+        """A dialog above the prompt has exited."""
+        if self.state is State.EXITED:
+            return
+        self.state = State.ENTERED
+        self._timer.restart()
+
+    def key_typed(self, *, submits: bool) -> None:
+        """A key read at the prompt: an Enter (``submits``) restarts the
+        quiet time, any other key ends the hold."""
+        if self.state is not State.ENTERED:
+            return
+        if submits:
+            self._timer.restart()
+        else:
+            self.state = State.AVAILABLE
+            self._timer.cancel()
+
+    def exit(self) -> None:
+        super().exit()
+        self._timer.cancel()
+
+    def _quiet(self) -> None:
+        if self.state is State.ENTERED:
+            self.state = State.AVAILABLE
+
+
 class KeyGate:
     """Whether the key being read is dropped: the filter of the session's
     eager Keys.Any binding. Each show re-adds that binding last, after the
@@ -366,6 +409,11 @@ class KeyGate:
         drop = False
         if isinstance(top, Opening):
             drop = self._at_dialog(top, head, pressed)
+        elif isinstance(top, PromptScope):
+            # G9: the prompt never drops typing; an Enter (or an Alt+Enter,
+            # read with its Escape) doesn't end its hold.
+            top.key_typed(submits=head.key in _SUBMIT_KEYS
+                          or (tail is not None and tail.key in _SUBMIT_KEYS))
         if drop and tail is not None:  # G6: dropped whole
             self._dropped_tails.append(tail)
         return drop

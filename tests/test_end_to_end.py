@@ -6450,3 +6450,83 @@ class TestDialogTextAroundAWidget:
                 assert self._instructions(session) == shown_before, screen_lines(session)
                 dialog.set_result(None)
                 await shown
+
+
+class TestEnterAfterADialog:
+    """After a dialog above the prompt exits, the prompt starts its phases
+    over: typing goes through at once, Enter waits for a key typed or a
+    quiet time. A double-tapped Enter that answered a dialog sent the draft
+    under it (`rm -rf build`)."""
+
+    DRAFT = "rm -rf build"
+
+    async def _after_answer(self, quiet_time, keys, expect, *, gap=None, wait=0.0):
+        """Type the draft, ask, answer with Enter, then run ``keys``."""
+        got: list[str] = []
+        answers: list[Any] = []
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                counter = KeyCounter(session)
+                inp.send_text(self.DRAFT)
+                await wait_until(lambda: session._default_buffer.text == self.DRAFT)
+                ask = asyncio.ensure_future(session.yes_no_dialog("Confirm", "Deploy now?"))
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(quiet_time * 1.5)
+                mark = counter.count
+                if gap is None:
+                    inp.send_text(ENTER)
+                else:
+                    if gap == 0.0:
+                        inp.send_text(ENTER + ENTER)
+                    else:
+                        inp.send_text(ENTER)
+                        await asyncio.sleep(gap)
+                        inp.send_text(ENTER)
+                answers.append(await asyncio.wait_for(ask, 2))
+                await counter.reaches(mark + (2 if gap is not None else 1))
+                if keys is not None:
+                    mark = counter.count
+                    await asyncio.sleep(wait)
+                    inp.send_text(keys)
+                    await counter.reaches(mark + len(keys.replace("\x1b[200~", "").replace("\x1b[201~", "")) if "\x1b" not in keys else mark + 1)
+                    await asyncio.sleep(0.1)
+                expect(got, answers, session)
+
+            await run_with(session, got.append, script)
+
+    @pytest.mark.parametrize("gap", [0.0, 0.12])
+    async def test_a_double_tapped_enter_doesnt_send_the_draft_under_the_dialog(self, quiet_time, gap):
+        """The Enter that answered the dialog, tapped twice, sent `rm -rf build`.
+        (Gap 0.0 is a guard: the dialog's result is set, so it drops the second.)"""
+
+        def expect(got, answers, session):
+            assert answers == [True]
+            assert got == []
+            assert session._default_buffer.text == self.DRAFT
+
+        await self._after_answer(quiet_time, None, expect, gap=gap)
+
+    async def test_typing_after_a_dialog_closes_then_enter_sends_the_whole_draft(self, quiet_time):
+        """Guard: typing goes through at once and makes Enter available."""
+
+        def expect(got, answers, session):
+            assert got == [self.DRAFT + " now"]
+
+        await self._after_answer(quiet_time, " now" + ENTER, expect, wait=0.0)
+
+    async def test_enter_after_the_quiet_time_sends_the_draft(self, quiet_time):
+        """Guard: a pause makes Enter available."""
+
+        def expect(got, answers, session):
+            assert got == [self.DRAFT]
+
+        await self._after_answer(quiet_time, ENTER, expect, wait=quiet_time * 1.5)
+
+    async def test_a_paste_after_a_dialog_closes_is_typing(self, quiet_time):
+        """Review Focus 3 (guard if it passes on the base): a paste is typing."""
+
+        def expect(got, answers, session):
+            assert got == [self.DRAFT + " now"]
+
+        await self._after_answer(quiet_time, "\x1b[200~ now\x1b[201~" + ENTER, expect)
