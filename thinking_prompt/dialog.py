@@ -1055,9 +1055,9 @@ class DialogManager:
                 would wait forever. Also if a dialog is already being
                 shown: a second one would orphan the first one's result
                 future, leaving its awaiter hung forever; or this dialog is
-                open in another session (its result is one show's). And when awaited
-                on another event loop than the session's (a thread's own):
-                nothing would wake it.
+                open or closing in another session (its result is one
+                show's). And when awaited on another event loop than the
+                session's (a thread's own): nothing would wake it.
             EOFError: If the app exits while the dialog is open (e.g. one
                 opened from a background task). A dialog the running query
                 awaits, itself or through the tasks it awaits, is cancelled
@@ -1117,9 +1117,9 @@ class DialogManager:
             # twice (on two sessions, or while the last is closing), an
             # answer to one would reach the other.
             raise RuntimeError(
-                "This dialog is still open or closing (here or in another "
-                "session): one opening at a time. Wait for its show_dialog() "
-                "to return, or show a Dialog of its own."
+                "This dialog is still open or closing in another session: "
+                "one opening at a time. Wait for its show_dialog() to "
+                "return, or show a Dialog of its own."
             )
 
         self._inject_float_container()
@@ -1180,23 +1180,30 @@ class DialogManager:
             finally:
                 app_done.remove_done_callback(abandon)
         finally:
-            # Hide dialog and restore focus
             # (Removing a handler that was never added does nothing.)
             self._session.app.key_processor.after_key_press -= self._key_pressed
             self._session.app.after_render -= self._after_render
             if timeout_set:
                 self._session.app.timeoutlen = self._app_timeoutlen
-            self._box.close()
-            self._inline.close()
-            self._session.app.layout.focus(self._session._default_buffer)
-            self._session.app.invalidate()
+            # The slot and the dialog are free first: if taking it down
+            # raises, later dialogs (this one too) can still be shown.
             opening.exit()
             self._opening = None
             if dialog._opening is opening:
                 dialog._opening = None
                 dialog._manager = None
             self._session._gate.forget()
-            # The prompt starts its phases over: Enter waits (G9).
-            self._session._prompt.reenter()
+            try:
+                # Hide the dialog and give the prompt its focus back.
+                self._box.close()
+                self._inline.close()
+                self._session.app.layout.focus(self._session._default_buffer)
+                self._session.app.invalidate()
+            finally:
+                # The prompt starts its phases over, Enter waits (G9), after
+                # a dialog the user saw: not one never drawn as itself (its
+                # build raised, or it was answered before its first draw).
+                if opening.ever_shown:
+                    self._session._prompt.reenter()
 
         return result

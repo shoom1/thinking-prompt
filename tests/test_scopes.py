@@ -346,6 +346,47 @@ async def test_an_escape_the_input_didnt_hold_is_judged_by_its_read_time():
     assert "flush_keys" not in vars(held)
 
 
+def _available_opening(since: float) -> Opening:
+    """An opening drawn and available since ``since``."""
+    opening = Opening(Dialog("T", "B", [ButtonConfig("OK")]), None, asyncio.get_running_loop())
+    opening.shown = True
+    opening.state = State.AVAILABLE
+    opening.available_since = since
+    return opening
+
+
+async def test_only_an_escape_the_input_held_is_judged_by_its_press_time():
+    """The input holds only a lone Escape (it may start a sequence). A
+    Windows pipe's flush_keys() also returns keys sent but not read yet: an
+    Enter from it, judged pressed ttimeoutlen before its read, was dropped
+    at a dialog available 0.1 s before."""
+    enter = KeyPress(Keys.ControlM)
+    processor = SimpleNamespace(key_buffer=[enter], input_queue=deque())
+    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
+    gate = KeyGate(app, lambda: _available_opening(time.monotonic() - 0.1))  # type: ignore[arg-type]
+    flushed = _HoldingInput(enter)
+    gate.watch(flushed)  # type: ignore[arg-type]
+    assert flushed.flush_keys() == [enter]
+    assert gate.drops() is False
+
+
+async def test_an_escape_read_with_a_cursor_reply_was_held():
+    """vt100: a lone Escape the terminal held, then a cursor reply, are read
+    together (Escape, CPRResponse), not from flush_keys(). The Escape was
+    still pressed ttimeoutlen before its read: judged by its read time, a
+    second Escape that answered what wasn't on screen closed the form."""
+    esc = KeyPress(Keys.Escape)
+    reply = KeyPress(Keys.CPRResponse, "\x1b[5;1R")
+    processor = SimpleNamespace(key_buffer=[esc], input_queue=deque([reply]))
+    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
+    opening = _available_opening(time.monotonic() - 0.1)
+    assert KeyGate(app, lambda: opening).drops() is True  # type: ignore[arg-type]
+
+    alone = SimpleNamespace(key_buffer=[esc], input_queue=deque())
+    app_alone = SimpleNamespace(key_processor=alone, ttimeoutlen=0.5)
+    assert KeyGate(app_alone, lambda: opening).drops() is False  # type: ignore[arg-type]
+
+
 def test_unwatch_gives_the_input_back_its_own_flush_keys():
     """An input with a flush_keys of its own (wrapped by someone else)
     gets it back."""
@@ -356,10 +397,11 @@ def test_unwatch_gives_the_input_back_its_own_flush_keys():
     gate = KeyGate(SimpleNamespace(), lambda: None)  # type: ignore[arg-type]
     gate.watch(inp)  # type: ignore[arg-type]
     assert inp.flush_keys() == [esc]
-    assert gate._held(esc)
+    nothing_queued = SimpleNamespace(input_queue=deque())
+    assert gate._held(esc, nothing_queued)
     gate.unwatch(inp)  # type: ignore[arg-type]
     assert vars(inp)["flush_keys"] is own
-    assert not gate._held(esc)
+    assert not gate._held(esc, nothing_queued)
 
 
 def _clock(start: float = 1000.0) -> SimpleNamespace:

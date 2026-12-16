@@ -3684,7 +3684,7 @@ class TestOneOpeningAtATime:
             await wait_until(lambda: dialog_rendered(a))
             b_keys.send_text("go" + ENTER)
             await wait_until(lambda: "B" in results)
-            assert "still open or closing" in results["B"]
+            assert "still open or closing in another session" in results["B"]
             assert not dialog_open(b)
             a_keys.send_text(ENTER)
             await wait_until(lambda: results.get("A") is True)
@@ -3707,7 +3707,7 @@ class TestOneOpeningAtATime:
                 d.set_result("one")
                 # Awaited here, not through wait_for (a task of its own would
                 # start after A's cleanup): it starts before A's task resumes.
-                with pytest.raises(RuntimeError, match="still open or closing"):
+                with pytest.raises(RuntimeError, match="still open or closing in another session"):
                     await b.show_dialog(d)
                 assert await asyncio.wait_for(ta, timeout=2) == "one"
 
@@ -6523,6 +6523,27 @@ class TestEnterAfterADialog:
             assert got == [self.DRAFT]
 
         await self._after_answer(quiet_time, ENTER, expect, wait=quiet_time * 1.5)
+
+    async def test_enter_after_a_dialog_that_failed_to_build_sends_the_draft(self, quiet_time):
+        """A dialog whose build raised was never drawn: the user saw no
+        dialog, yet an Enter right after it did nothing."""
+
+        class Broken(Dialog):
+            def build_body(self):
+                raise RuntimeError("bug in build_body")
+
+        got: list[str] = []
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text(self.DRAFT)
+                await wait_until(lambda: session._default_buffer.text == self.DRAFT)
+                with pytest.raises(RuntimeError, match="bug in build_body"):
+                    await asyncio.wait_for(session.show_dialog(Broken(buttons=[ButtonConfig("OK")])), 2)
+                inp.send_text(ENTER)  # at once
+                await wait_until(lambda: got == [self.DRAFT], timeout=quiet_time / 2)
+
+            await run_with(session, got.append, script)
 
     async def test_a_paste_after_a_dialog_closes_is_typing(self, quiet_time):
         """Review Focus 3 (guard if it passes on the base): a paste is typing."""

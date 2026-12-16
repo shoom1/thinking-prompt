@@ -350,10 +350,43 @@ class TestDialogManagerFailureRecovery:
                 raise RuntimeError("bug in build_body")
 
         session = running_session
+        broken = Broken()
         with pytest.raises(RuntimeError, match="bug in build_body"):
-            await session.show_dialog(Broken())
+            await session.show_dialog(broken)
 
         self._assert_closed(session)
+        assert broken._opening is None and broken._manager is None
+        await self._show_and_close_message_dialog(session)
+
+    async def test_a_cleanup_that_raises_still_frees_the_slot(self, running_session, monkeypatch):
+        """Taking the dialog down raised: the error comes out of
+        show_dialog(), and the slot and the dialog are free all the same
+        (they were freed last: every later dialog was refused, and this
+        one for good)."""
+        session = running_session
+        manager = session._dialogs
+        close = manager._box.close
+        failed: list[bool] = []
+
+        def close_once_failing() -> None:
+            if not failed:
+                failed.append(True)
+                raise RuntimeError("close failed")
+            close()
+
+        monkeypatch.setattr(manager._box, "close", close_once_failing)
+        dialog = Dialog("T", "B", [ButtonConfig("OK", result="ok")], placement="box")
+        task = asyncio.create_task(session.show_dialog(dialog))
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if manager._opening is not None:
+                break
+        dialog.set_result("ok")
+        with pytest.raises(RuntimeError, match="close failed"):
+            await asyncio.wait_for(task, timeout=1)
+
+        assert manager._opening is None
+        assert dialog._opening is None and dialog._manager is None
         await self._show_and_close_message_dialog(session)
 
     async def test_dialog_with_nothing_focusable_raises_clear_error(self, running_session):

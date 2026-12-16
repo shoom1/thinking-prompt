@@ -168,7 +168,8 @@ class Opening(Scope):
     key read, and entered again when a notice is drawn in its place (the
     terminal shrank) or a field edit in it ends; unavailable once its
     result is set (a button, Escape, set_result(), EOFError, a cancel);
-    exited once the manager's cleanup is done."""
+    exited when the manager frees its slot, before the dialog is taken
+    down."""
 
     def __init__(
         self,
@@ -181,8 +182,9 @@ class Opening(Scope):
         self.future: asyncio.Future[Any] = loop.create_future()
         self.future.add_done_callback(self._result_set)
         self._timer = QuietTimer(self._quiet, loop)
-        # The last render drew it as itself.
+        # The last render drew it as itself; and some render did.
         self.shown = False
+        self.ever_shown = False
         # When a notice began standing in for it (None: none does).
         self.notice_since: float | None = None
         self.available_since: float | None = None
@@ -201,7 +203,7 @@ class Opening(Scope):
         if itself:
             self.notice_since = None
             if not self.shown:
-                self.shown = True
+                self.shown = self.ever_shown = True
                 self._timer.restart()
             return
         if self.notice_since is None:
@@ -392,9 +394,17 @@ class KeyGate:
         following: KeyPress = processor.input_queue[0]
         return None if following.key in _PASSED_KEYS else following
 
-    def _held(self, head: KeyPress) -> bool:
-        """Whether the input held ``head`` (it came from the last flush)."""
-        return any(head is key for key in self._held_keys)
+    def _held(self, head: KeyPress, processor: Any) -> bool:
+        """Whether the input held ``head``: only a lone Escape is held. It
+        came from the last flush (a Windows pipe's flush returns keys not
+        read yet too: they weren't held), or with a key that isn't typing
+        after it (vt100 reads a held Escape and a cursor reply together)."""
+        if head.key != Keys.Escape:
+            return False
+        if any(head is key for key in self._held_keys):
+            return True
+        queue = processor.input_queue
+        return bool(queue) and queue[0].key in _PASSED_KEYS
 
     def _decide(self, head: KeyPress, tail: KeyPress | None, now: float) -> bool:
         if any(head is t for t in self._dropped_tails):  # G6: the rest of a dropped Alt key
@@ -404,7 +414,8 @@ class KeyGate:
             return False
         # G4: when it was pressed. A key the input held came ttimeoutlen
         # late, give or take the clock's tick (_CLOCK_TICK).
-        pressed = now - self._app.ttimeoutlen + _CLOCK_TICK if self._held(head) else now
+        held = self._held(head, self._app.key_processor)
+        pressed = now - self._app.ttimeoutlen + _CLOCK_TICK if held else now
         top = self._top()
         drop = False
         if isinstance(top, Opening):

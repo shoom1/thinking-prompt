@@ -2536,8 +2536,8 @@ class ThinkingPromptSession:
                 ``async with session:``, or while run() or run_async()
                 runs (e.g. from an input handler or a task it started).
                 Also if another dialog is open (one at a time), or this one
-                is open in another session, or when awaited on another
-                event loop than the session's (a thread's own: see
+                is open or closing in another session, or when awaited on
+                another event loop than the session's (a thread's own: see
                 prompt_async()).
             EOFError: If the session stops while the dialog is open, as
                 prompt_async() raises it. A dialog the running query (a
