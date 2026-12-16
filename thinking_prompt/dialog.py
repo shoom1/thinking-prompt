@@ -996,15 +996,30 @@ class DialogManager:
 
         self._injected = True
 
+    def _drawn_as_itself(self) -> bool:
+        """Whether the last render drew the open dialog itself: at least one
+        of its focusable windows. Neither a box's "Terminal too small"
+        notice nor prompt_toolkit's "Window too small", drawn in place of
+        an inline dialog with no room, draws them."""
+        if self._box.view is not None:
+            container = to_container(self._box.view.widget)
+        elif self._inline.view is not None:
+            container = self._inline.view.container
+        else:
+            return False
+        visible = set(self._session.app.layout.visible_windows)
+        return any(window in visible for window in focusable_windows(container))
+
     def _after_render(self, _app: object) -> None:
-        """After a draw: the open dialog has been drawn (its quiet time
-        starts, see Opening); draw again if it changed whether a widget in
-        the open dialog's body has something to scroll (OverflowScrollbar)."""
+        """After a draw: whether the open dialog was drawn as itself, or
+        something else in its place (its quiet time, see Opening); draw
+        again if it changed whether a widget in the open dialog's body has
+        something to scroll (OverflowScrollbar)."""
         opening = self._opening
         if opening is None:
             return
         if opening.is_open:
-            opening.drawn(itself=True)
+            opening.drawn(itself=self._drawn_as_itself())
         if not all(bar.settled() for bar in opening.dialog._scrollbars):
             self._session.app.invalidate()
 

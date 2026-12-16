@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
+from prompt_toolkit.key_binding.key_processor import KeyPress
+from prompt_toolkit.keys import Keys
 
 from thinking_prompt import ButtonConfig, Dialog, _scopes
 from thinking_prompt._scopes import (
+    KeyGate,
     Opening,
     QuietTimer,
     Scope,
@@ -159,6 +163,94 @@ async def test_a_key_read_before_the_first_draw_starts_nothing(monkeypatch):
     opening.key_read()
     await asyncio.sleep(0.15)
     assert opening.state is State.ENTERED
+
+
+async def test_a_notice_drawn_in_its_place_starts_nothing(monkeypatch):
+    """A render that drew a notice (or prompt_toolkit's "Window too small")
+    in its place isn't its draw: the notice's time is kept, from the first
+    such render on, and its first draw as itself clears it."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.05)
+    opening = _opening()
+    before = time.monotonic()
+    opening.drawn(itself=False)
+    since = opening.notice_since
+    assert since is not None and since >= before
+    assert not opening.shown
+    assert not opening._timer.running
+    opening.drawn(itself=False)
+    assert opening.notice_since == since  # still the first one's
+    await asyncio.sleep(0.1)
+    assert opening.state is State.ENTERED
+    opening.drawn(itself=True)
+    assert opening.notice_since is None
+    assert opening.shown
+    await asyncio.sleep(0.15)
+    assert opening.state is State.AVAILABLE
+
+
+async def test_a_notice_after_its_draw_drops_it_back(monkeypatch):
+    """The terminal shrinks: settling or available, it isn't shown any more,
+    and drawn again it settles anew."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.05)
+    settling = _opening()
+    settling.drawn(itself=True)
+    settling.drawn(itself=False)
+    assert not settling.shown and not settling._timer.running
+    await asyncio.sleep(0.1)
+    assert settling.state is State.ENTERED
+
+    available = _opening()
+    available.drawn(itself=True)
+    await asyncio.sleep(0.1)
+    assert available.state is State.AVAILABLE
+    available.drawn(itself=False)
+    assert available.state is State.ENTERED
+    assert not available.shown
+    assert available.available_since is None
+    available.drawn(itself=True)
+    assert available.shown and available._timer.running
+    assert available.state is State.ENTERED
+    await asyncio.sleep(0.1)
+    assert available.state is State.AVAILABLE
+
+
+async def test_a_draw_once_it_is_closed_changes_nothing():
+    """Guard: the last render, after its result, is no notice."""
+    opening = _opening()
+    opening.drawn(itself=True)
+    opening.answer("x")
+    opening.drawn(itself=False)
+    assert opening.state is State.UNAVAILABLE
+    assert opening.notice_since is None
+    assert opening.shown
+
+
+def _drops(opening: Opening, key: Keys | str) -> bool:
+    """Whether the key gate, a dialog's opening on top, drops ``key`` read alone."""
+    processor = SimpleNamespace(key_buffer=[KeyPress(key)])
+    gate = KeyGate(SimpleNamespace(key_processor=processor), lambda: opening)  # type: ignore[arg-type]
+    return gate.drops()
+
+
+async def test_under_a_notice_only_an_escape_pressed_since_gets_through():
+    """The notice says Esc cancels: an Escape pressed since it was drawn
+    reaches an escapable dialog. Any other key, an Escape pressed before it
+    (typing going on), or one at a dialog that ignores Escape is dropped."""
+    never_drawn = _opening()
+    assert _drops(never_drawn, Keys.Escape)
+
+    noticed = _opening()
+    noticed.drawn(itself=False)
+    assert not _drops(noticed, Keys.Escape)
+    for key in (Keys.ControlM, Keys.Right, Keys.Tab, "y", " "):
+        assert _drops(noticed, key), key
+    noticed.notice_since = time.monotonic() + 60  # the Escape came before it
+    assert _drops(noticed, Keys.Escape)
+
+    dialog = Dialog("Q", "Sure?", [ButtonConfig("OK", result=True)], escapable=False)
+    stuck = Opening(dialog, None, asyncio.get_running_loop())
+    stuck.drawn(itself=False)
+    assert _drops(stuck, Keys.Escape)
 
 
 @pytest.mark.parametrize("end", [

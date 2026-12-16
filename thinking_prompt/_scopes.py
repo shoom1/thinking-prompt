@@ -147,7 +147,8 @@ def call_in(scope: Scope, fn: Callable[[], T]) -> T:
 class Opening(Scope):
     """One show_dialog(). Entered when it claims the slot; available once
     it has been drawn as itself and the quiet time has then passed with no
-    key read; unavailable once its result is set (a button, Escape,
+    key read, and entered again when a notice is drawn in its place (the
+    terminal shrank); unavailable once its result is set (a button, Escape,
     set_result(), EOFError, a cancel); exited once the manager's cleanup is
     done."""
 
@@ -171,11 +172,27 @@ class Opening(Scope):
         self.editing = False
 
     def drawn(self, itself: bool) -> None:
-        """After each render while it's open: the first draw as itself
-        starts the quiet time."""
-        if itself and self.is_open and not self.shown:
-            self.shown = True
-            self._timer.restart()
+        """After each render while it's open. Its first draw as itself
+        starts the quiet time. A render that drew something else in its
+        place (a box's "Terminal too small" notice, prompt_toolkit's "Window
+        too small") isn't its draw: the notice's time is kept, from its
+        first render on, and a dialog drawn before drops back to settling,
+        until it's drawn as itself again."""
+        if not self.is_open:
+            return
+        if itself:
+            self.notice_since = None
+            if not self.shown:
+                self.shown = True
+                self._timer.restart()
+            return
+        if self.notice_since is None:
+            self.notice_since = time.monotonic()
+        if self.shown or self.state is State.AVAILABLE:
+            self.shown = False
+            self.state = State.ENTERED
+            self.available_since = None
+            self._timer.cancel()
 
     def key_read(self) -> None:
         """A key read while it settles (dropped or let through): the quiet
@@ -234,7 +251,7 @@ class KeyGate:
         head = processor.key_buffer[0]
         if self._decided is not None and self._decided[0] is head:
             return self._decided[1]
-        drop = self._decide(head)
+        drop = self._decide(head, time.monotonic())
         self._decided = (head, drop)
         return drop
 
@@ -243,17 +260,26 @@ class KeyGate:
         self._decided = None
         self._dropped_tails = []
 
-    def _decide(self, head: KeyPress) -> bool:
+    def _decide(self, head: KeyPress, now: float) -> bool:
         if head.key in _PASSED_KEYS:  # G1: Ctrl+C, and what isn't typing
             return False
         top = self._top()
         if isinstance(top, Opening):
-            return self._at_dialog(top, head)
+            return self._at_dialog(top, head, pressed=now)
         return False
 
-    def _at_dialog(self, opening: Opening, head: KeyPress) -> bool:
-        if not opening.shown:  # G3: not drawn yet, so every key is typing going on
-            return True
+    def _at_dialog(self, opening: Opening, head: KeyPress, pressed: float) -> bool:
+        if not opening.shown:
+            # G3: not drawn as itself. Not drawn yet, every key is typing
+            # going on; under a notice, a key answers what isn't on screen.
+            # Only Escape, which the notice says cancels, gets through:
+            # pressed since the notice was drawn, on a dialog that takes it.
+            return not (
+                head.key == Keys.Escape
+                and opening.dialog.escapable
+                and opening.notice_since is not None
+                and pressed >= opening.notice_since
+            )
         if opening.state is State.AVAILABLE:
             return False
         # G3: drawn and settling. Each key read restarts the quiet time;

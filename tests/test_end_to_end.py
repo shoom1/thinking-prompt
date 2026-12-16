@@ -3975,6 +3975,31 @@ class TestInlineDialogs:
 
             await run_with(session, handler, script)
 
+    async def test_an_inline_dialog_with_no_room_takes_no_enter(self):
+        """O1, inline: at 5 rows the dialog isn't drawn, and Enter answered it."""
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            results.append(await session.yes_no_dialog(
+                "Delete files?", "This removes 3 files.", placement="inline"
+            ))
+
+        with piped_session(rows=5, columns=70) as (session, inp):
+            frames = record_dialog_frames(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: len(frames) > 0)
+                assert not on_frame(frames[-1], "Yes"), frames[-1]  # not drawn
+                counter = KeyCounter(session)
+                inp.send_text(ENTER)
+                await counter.reaches(1)
+                assert dialog_open(session)
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: results == [False])
+
+            await run_with(session, handler, script)
+
     async def test_a_tall_text_field_scrolls_with_its_own_cursor(self):
         """A text field taller than the region, as the first stop: moving
         its text cursor up doesn't pull the region back toward its top
@@ -4558,11 +4583,16 @@ class TestBoxTooSmall:
 
         assert await self._ask(self._yes_no, keys, rows=24, columns=12) is False
 
-    async def test_enter_presses_the_focused_button_under_the_notice(self):
+    async def test_enter_under_the_notice_does_nothing(self):
+        """O1 / R5-1c: Enter pressed the dialog's focused button unseen."""
         async def keys(session, inp, frames):
+            counter = KeyCounter(session)
             inp.send_text(ENTER)
+            await counter.reaches(1)
+            assert dialog_open(session)
+            inp.send_text(ESCAPE)
 
-        assert await self._ask(self._yes_no, keys, rows=24, columns=12) is True
+        assert await self._ask(self._yes_no, keys, rows=24, columns=12) is False
 
     async def test_a_box_given_a_width_counts_a_wide_widget_in_its_body(self):
         """A box's width hides its body's minimum: narrower than a Label(
@@ -4583,10 +4613,17 @@ class TestBoxTooSmall:
 
     async def test_left_and_right_do_nothing_under_the_notice(self):
         """The buttons aren't drawn: moving between them would change what
-        Enter presses unseen."""
+        Enter presses unseen. Enter does nothing either; once the box is
+        drawn, the focus is still on Yes."""
         async def keys(session, inp, frames):
+            counter = KeyCounter(session)
             inp.send_text(RIGHT)
-            await asyncio.sleep(0.1)
+            inp.send_text(ENTER)
+            await counter.reaches(2)
+            assert dialog_open(session)
+            session.app.output.resize(columns=80)
+            session.app.invalidate()
+            await wait_until(lambda: dialog_rendered(session))
             inp.send_text(ENTER)
 
         assert await self._ask(self._yes_no, keys, rows=24, columns=12) is True
@@ -4621,10 +4658,41 @@ class TestBoxTooSmall:
 
         async def keys(session, inp, frames):
             shown.append(frames[0])
+            counter = KeyCounter(session)
+            inp.send_text(ENTER)  # under the notice: nothing
+            await counter.reaches(1)
+            assert dialog_open(session)
+            session.app.output.resize(columns=80)
+            session.app.invalidate()
+            await wait_until(lambda: dialog_rendered(session))
             inp.send_text(ENTER)
 
-        await self._ask(make, keys, rows=24, columns=10)
+        assert await self._ask(make, keys, rows=24, columns=10) == 1
         assert "too small" in self._text(shown[0]) and "Esc" not in self._text(shown[0])
+
+    async def test_a_shrink_drops_it_back_until_it_is_drawn_again(self, quiet_time):
+        """Available, then the terminal shrinks: the notice stands in for it,
+        Enter does nothing, and drawn again it settles anew."""
+        async def keys(session, inp, frames):
+            await wait_until(lambda: dialog_rendered(session))
+            await asyncio.sleep(quiet_time * 1.5)  # available
+            counter = KeyCounter(session)
+            session.app.output.resize(columns=12)
+            session.app.invalidate()
+            await wait_until(lambda: on_screen(session, "too small"))
+            inp.send_text(ENTER)
+            await counter.reaches(1)
+            assert dialog_open(session)
+            session.app.output.resize(columns=80)
+            session.app.invalidate()
+            await wait_until(lambda: on_screen(session, "Yes"))
+            inp.send_text(ENTER)  # at once: it settles again
+            await counter.reaches(2)
+            assert dialog_open(session)
+            await asyncio.sleep(quiet_time * 1.5)
+            inp.send_text(ENTER)
+
+        assert await self._ask(self._yes_no, keys, rows=24, columns=80) is True
 
     async def test_a_short_terminal_shows_the_notice(self):
         shown: list[list[str]] = []
