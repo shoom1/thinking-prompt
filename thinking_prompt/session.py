@@ -1662,6 +1662,10 @@ class ThinkingPromptSession:
         run = asyncio.ensure_future(self.app.run_async(pre_run=pre_run))
         run.add_done_callback(self._app_stopped)
         self._app_run = run
+        # For the run, which starts at the wait below: the key gate tells
+        # the keys the input held. Every way out lets go of the input
+        # (_let_go_of_app, _app_ended).
+        self._gate.watch(self.app.input)
         waiting = asyncio.ensure_future(started.wait())
         try:
             await asyncio.wait({waiting, run}, return_when=asyncio.FIRST_COMPLETED)
@@ -1673,8 +1677,7 @@ class ThinkingPromptSession:
             waiting.cancel()
         if not started.is_set():
             # The app ended before it started (e.g. no terminal): its error.
-            self._app_run = None
-            self._app_task = None
+            self._let_go_of_app()
             run.result()
         return self
 
@@ -1724,11 +1727,13 @@ class ThinkingPromptSession:
         """The app's run has ended before the block was entered."""
         self._app_run = None
         self._app_task = None
+        self._gate.unwatch(self.app.input)
 
     def _app_ended(self) -> None:
         """The app's run has ended as the block was left: the queued lines go,
         and the boxes nobody else will end end."""
         self._app_run = None
+        self._gate.unwatch(self.app.input)
         self._queued.clear()
         # The next block starts at an empty prompt, as with no lines queued
         # (a draft the app sets before it stays).

@@ -20,6 +20,7 @@ from prompt_toolkit.keys import Keys
 
 if TYPE_CHECKING:
     from prompt_toolkit.application import Application
+    from prompt_toolkit.input import Input
 
     from .dialog import Dialog
 
@@ -148,9 +149,9 @@ class Opening(Scope):
     """One show_dialog(). Entered when it claims the slot; available once
     it has been drawn as itself and the quiet time has then passed with no
     key read, and entered again when a notice is drawn in its place (the
-    terminal shrank); unavailable once its result is set (a button, Escape,
-    set_result(), EOFError, a cancel); exited once the manager's cleanup is
-    done."""
+    terminal shrank) or a field edit in it ends; unavailable once its
+    result is set (a button, Escape, set_result(), EOFError, a cancel);
+    exited once the manager's cleanup is done."""
 
     def __init__(
         self,
@@ -168,7 +169,7 @@ class Opening(Scope):
         # When a notice began standing in for it (None: none does).
         self.notice_since: float | None = None
         self.available_since: float | None = None
-        # A field edit in it is on top.
+        # A field edit in it is on top (follow_edit).
         self.editing = False
 
     def drawn(self, itself: bool) -> None:
@@ -198,6 +199,27 @@ class Opening(Scope):
         """A key read while it settles (dropped or let through): the quiet
         time starts again."""
         if self.state is State.ENTERED and self.shown:
+            self._timer.restart()
+
+    def follow_edit(self) -> None:
+        """Follow its dialog's field edit (on top, the key gate lets its
+        keys through): after each key, after each draw, and as the gate
+        decides a key. Once the edit ends, it settles again. An Escape ends
+        an edit when prompt_toolkit's wait for an Alt key's rest is over,
+        with no after_key_press: the draw that shows the edit gone notices
+        it, or a key read before that draw (read with the Escape)."""
+        editing = self.dialog._is_editing()
+        if self.editing and not editing:
+            self.edit_ended()
+        self.editing = editing
+
+    def edit_ended(self) -> None:
+        """A field edit in it has ended (Enter kept it, Escape dropped it):
+        it settles again. A key pressed meanwhile, a second Escape, an
+        Enter too many, answered what wasn't on screen."""
+        if self.is_open and self.shown:
+            self.state = State.ENTERED
+            self.available_since = None
             self._timer.restart()
 
     def answer(self, value: Any) -> None:
@@ -243,6 +265,11 @@ class KeyGate:
         # several times per key.
         self._decided: tuple[KeyPress, bool] | None = None
         self._dropped_tails: list[KeyPress] = []
+        # The keys the input held, from its last flush (watch); the
+        # flush_keys watch() gave the input, and the one of its own it had.
+        self._held_keys: list[KeyPress] = []
+        self._flush_keys: Callable[[], list[KeyPress]] | None = None
+        self._own_flush_keys: Callable[[], list[KeyPress]] | None = None
 
     def drops(self) -> bool:
         processor = self._app.key_processor
@@ -260,6 +287,34 @@ class KeyGate:
         self._decided = None
         self._dropped_tails = []
 
+    def watch(self, inp: Input) -> None:
+        """Keep the keys ``inp`` held, from each flush, for the session's
+        run. A key the input holds (a lone Escape: it may start a sequence,
+        and the terminal sends the rest at once) comes ttimeoutlen after
+        it was pressed, through Input.flush_keys() in
+        Application.flush_input; any other comes as it's read. Each flush
+        replaces the keys kept."""
+        flush_keys = inp.flush_keys
+
+        def flushing() -> list[KeyPress]:
+            keys = flush_keys()
+            self._held_keys = list(keys)
+            return keys
+
+        self._own_flush_keys = vars(inp).get("flush_keys")
+        inp.flush_keys = flushing  # type: ignore[method-assign]
+        self._flush_keys = flushing
+
+    def unwatch(self, inp: Input) -> None:
+        """Leave ``inp`` as it was before watch()."""
+        if self._flush_keys is not None and vars(inp).get("flush_keys") is self._flush_keys:
+            if self._own_flush_keys is None:
+                del inp.flush_keys
+            else:
+                inp.flush_keys = self._own_flush_keys  # type: ignore[method-assign]
+        self._flush_keys = self._own_flush_keys = None
+        self._held_keys = []
+
     def _tail(self, head: KeyPress, processor: Any) -> KeyPress | None:
         """The key read with an Escape (an Alt key): the next one queued,
         which prompt_toolkit parsed with it. Dropping the Escape alone left
@@ -269,16 +324,22 @@ class KeyGate:
         following: KeyPress = processor.input_queue[0]
         return None if following.key in _PASSED_KEYS else following
 
+    def _held(self, head: KeyPress) -> bool:
+        """Whether the input held ``head`` (it came from the last flush)."""
+        return any(head is key for key in self._held_keys)
+
     def _decide(self, head: KeyPress, tail: KeyPress | None, now: float) -> bool:
         if any(head is t for t in self._dropped_tails):  # G6: the rest of a dropped Alt key
             self._dropped_tails = [t for t in self._dropped_tails if t is not head]
             return True
         if head.key in _PASSED_KEYS:  # G1: Ctrl+C, and what isn't typing
             return False
+        # G4: when it was pressed. A key the input held came ttimeoutlen late.
+        pressed = now - self._app.ttimeoutlen if self._held(head) else now
         top = self._top()
         drop = False
         if isinstance(top, Opening):
-            drop = self._at_dialog(top, head, pressed=now)
+            drop = self._at_dialog(top, head, pressed)
         if drop and tail is not None:  # G6: dropped whole
             self._dropped_tails.append(tail)
         return drop
@@ -295,8 +356,16 @@ class KeyGate:
                 and opening.notice_since is not None
                 and pressed >= opening.notice_since
             )
-        if opening.state is State.AVAILABLE:
+        opening.follow_edit()
+        if opening.editing:
+            # A field edit is on top: its keys are its own (Escape ends it).
             return False
+        if opening.state is State.AVAILABLE:
+            # G4: a key pressed before it became available (a second Escape
+            # the input held while the first one ended an edit) answers
+            # what wasn't on screen.
+            since = opening.available_since
+            return since is not None and pressed < since
         # G3: drawn and settling. Each key read restarts the quiet time;
         # the keys that move go through.
         opening.key_read()

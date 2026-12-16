@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from types import SimpleNamespace
 
 import pytest
@@ -305,3 +306,55 @@ async def test_its_exit_is_final():
     opening.exit()
     await asyncio.sleep(0)
     assert opening.state is State.EXITED
+
+
+class _HoldingInput:
+    """An input that held ``keys`` and releases them at its flush."""
+
+    def __init__(self, *keys: KeyPress) -> None:
+        self._keys = list(keys)
+
+    def flush_keys(self) -> list[KeyPress]:
+        return self._keys
+
+
+async def test_an_escape_the_input_didnt_hold_is_judged_by_its_read_time():
+    """Review Focus 1: a Windows console delivers Escape at once (no flush):
+    it was pressed when it was read. One the input held (a lone Escape,
+    released ttimeoutlen later through flush_keys()) was pressed that long
+    before its read: before the dialog became available, it's dropped (G4)."""
+    esc = KeyPress(Keys.Escape)
+    processor = SimpleNamespace(key_buffer=[esc], input_queue=deque())
+    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
+    opening = Opening(Dialog("T", "B", [ButtonConfig("OK")]), None, asyncio.get_running_loop())
+    opening.shown = True
+    opening.state = State.AVAILABLE
+    opening.available_since = time.monotonic() - 0.1
+    gate = KeyGate(app, lambda: opening)  # type: ignore[arg-type]
+    assert gate.drops() is False
+
+    esc2 = KeyPress(Keys.Escape)
+    held = _HoldingInput(esc2)
+    gate.watch(held)  # type: ignore[arg-type]
+    assert held.flush_keys() == [esc2]
+    processor.key_buffer = [esc2]
+    assert gate.drops() is True  # held: pressed 0.5 s before its read
+
+    gate.unwatch(held)  # type: ignore[arg-type]
+    assert "flush_keys" not in vars(held)
+
+
+def test_unwatch_gives_the_input_back_its_own_flush_keys():
+    """An input with a flush_keys of its own (wrapped by someone else)
+    gets it back."""
+    esc = KeyPress(Keys.Escape)
+    inp = _HoldingInput()
+    own = lambda: [esc]  # noqa: E731
+    inp.flush_keys = own  # type: ignore[method-assign]
+    gate = KeyGate(SimpleNamespace(), lambda: None)  # type: ignore[arg-type]
+    gate.watch(inp)  # type: ignore[arg-type]
+    assert inp.flush_keys() == [esc]
+    assert gate._held(esc)
+    gate.unwatch(inp)  # type: ignore[arg-type]
+    assert vars(inp)["flush_keys"] is own
+    assert not gate._held(esc)

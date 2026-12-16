@@ -2608,7 +2608,11 @@ class TestDialogEscape:
                 await wait_until(lambda: dialog._is_editing())
                 started = time.monotonic()
                 inp.send_text(ESCAPE)
-                await wait_until(lambda: not dialog._is_editing(), timeout=2)
+                # Drawn without the edit: an Escape pressed before that is
+                # dropped, as it answered what wasn't on screen.
+                opening = dialog._opening
+                assert opening is not None
+                await wait_until(lambda: not dialog._is_editing() and not opening.editing, timeout=2)
                 assert time.monotonic() - started < 0.9
                 assert dialog_open(session)
                 inp.send_text(ESCAPE)
@@ -2725,6 +2729,191 @@ class TestDialogEscape:
                 await wait_until(lambda: results == [None])
 
             await run_with(session, handler, script)
+
+    @pytest.mark.parametrize(("placement", "gap"), [
+        ("box", 0.15), ("box", 0.30), ("box", 0.45), ("box", 0.70), ("inline", 0.15), ("inline", 0.70),
+    ])
+    async def test_a_second_escape_soon_after_the_first_keeps_the_form(
+        self, quiet_time: float, placement: str, gap: float
+    ):
+        """R5-5 (p06): an Escape pressed before the first one visibly ended the edit discarded the form."""
+        results: list[Any] = []
+        dialog = Dialog(
+            "Settings",
+            fields=[TextField("n", "Name", default="ann"), TextField("c", "City", default="x")],
+            buttons=[ButtonConfig("OK", result="ok")],
+            placement=placement,
+        )
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(quiet_time * 1.5)  # the user reads it
+                inp.send_text(ENTER)  # edit the name
+                await wait_until(lambda: dialog._is_editing())
+                inp.send_text("zzz")
+                await asyncio.sleep(0.5)  # the user reads what they typed
+                mark = counter.count
+                inp.send_text(ESCAPE)  # drop the edit
+                await asyncio.sleep(gap)
+                inp.send_text(ESCAPE)  # nothing happened yet: again
+                await counter.reaches(mark + 2, timeout=3)
+                # Read, an Escape waits for an Alt key's rest before its binding runs.
+                await wait_until(lambda: not session.app.key_processor.key_buffer)
+                assert dialog_open(session)
+                assert not dialog._is_editing()
+                assert dialog.values["n"] == "ann"
+                await asyncio.sleep(quiet_time * 1.5)
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
+    async def test_an_enter_soon_after_an_edit_ends_doesnt_reopen_it(self, quiet_time: float):
+        """An edit kept with Enter, then Enter again at once (one too many):
+        the dialog settles again once the edit ends, so it doesn't start the
+        edit over."""
+        results: list[Any] = []
+        dialog = Dialog(
+            "Settings",
+            fields=[TextField("n", "Name"), TextField("c", "City", default="x")],
+            buttons=[ButtonConfig("OK", result="ok")],
+        )
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(quiet_time * 1.5)  # the user reads it
+                inp.send_text(ENTER)  # edit the name
+                await wait_until(lambda: dialog._is_editing())
+                inp.send_text("bob" + ENTER)  # keeps it
+                await wait_until(lambda: not dialog._is_editing())
+                mark = counter.count
+                inp.send_text(ENTER)  # at once
+                await counter.reaches(mark + 1)
+                assert not dialog._is_editing()
+                assert dialog.values["n"] == "bob"
+                assert dialog_open(session)
+
+            await run_with(session, handler, script)
+
+    async def test_an_enter_read_with_the_escape_that_ends_an_edit_doesnt_reopen_it(
+        self, quiet_time: float
+    ):
+        """Typed while the terminal holds the Escape, an Enter comes with
+        it, and the two are read at once: the Escape ends the edit, then
+        the Enter is decided, before any draw shows the edit gone."""
+        results: list[Any] = []
+        dialog = Dialog(
+            "Settings",
+            fields=[TextField("n", "Name", default="ann"), TextField("c", "City", default="x")],
+            buttons=[ButtonConfig("OK", result="ok")],
+        )
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(quiet_time * 1.5)  # the user reads it
+                inp.send_text(ENTER)  # edit the name
+                await wait_until(lambda: dialog._is_editing())
+                inp.send_text("zzz")
+                await asyncio.sleep(0.5)  # the user reads what they typed
+                mark = counter.count
+                inp.send_text(ESCAPE + ENTER)
+                await counter.reaches(mark + 2)
+                await wait_until(lambda: not session.app.key_processor.key_buffer)
+                assert not dialog._is_editing()
+                assert dialog.values["n"] == "ann"
+                assert dialog_open(session)
+
+            await run_with(session, handler, script)
+
+    async def test_a_key_a_pause_after_an_escape_ends_an_edit_is_taken(self, quiet_time: float):
+        """Guard: the dialog settles from the draw that shows the edit gone,
+        not from the next key (which it would drop, however long after)."""
+        results: list[Any] = []
+        dialog = Dialog(
+            "Settings",
+            fields=[TextField("n", "Name", default="ann"), TextField("c", "City", default="x")],
+            buttons=[ButtonConfig("OK", result="ok")],
+        )
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(quiet_time * 1.5)  # the user reads it
+                inp.send_text(ENTER)  # edit the name
+                await wait_until(lambda: dialog._is_editing())
+                inp.send_text("zzz" + ESCAPE)
+                await wait_until(lambda: not dialog._is_editing())
+                await asyncio.sleep(quiet_time * 1.5)  # the user sees the edit gone
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("way_out", ["the block ends", "the app can't start", "cancelled as it starts"])
+    async def test_the_input_is_left_as_it_was_after_the_block(self, way_out: str):
+        """Review Focus 2: the key gate watches the session's input while the
+        block runs (KeyGate.watch: the keys it held), and leaves it as it
+        was, whichever way the block ends."""
+        with piped_session() as (session, inp):
+            if way_out == "the block ends":
+                async with session:
+                    assert "flush_keys" in vars(inp)  # watched
+            elif way_out == "the app can't start":
+
+                async def failing(**kwargs: Any) -> None:
+                    assert "flush_keys" in vars(inp)
+                    raise RuntimeError("no terminal")
+
+                session.app.run_async = failing  # type: ignore[method-assign]
+                with pytest.raises(RuntimeError, match="no terminal"):
+                    async with session:
+                        pass
+            else:
+                called = asyncio.Event()
+
+                async def stuck(**kwargs: Any) -> None:
+                    called.set()
+                    await asyncio.Event().wait()  # it never starts
+
+                session.app.run_async = stuck  # type: ignore[method-assign]
+
+                async def block() -> None:
+                    async with session:
+                        pass
+
+                entering = asyncio.ensure_future(block())
+                await asyncio.wait_for(called.wait(), timeout=2)
+                assert "flush_keys" in vars(inp)
+                entering.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(entering, timeout=2)
+            assert "flush_keys" not in vars(inp)
 
 
 class TestDialogsEndToEnd:

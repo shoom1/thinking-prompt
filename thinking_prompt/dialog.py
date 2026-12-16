@@ -953,13 +953,16 @@ class DialogManager:
         again, so any other key brings the cursor back into view. Also the
         wait for the rest of a binding: short after an Escape (the start of
         an Alt key), the app's own after any other key, so two-key bindings
-        aren't cut short."""
+        aren't cut short. And whether a field edit is on top."""
         app = self._session.app
         keys = key_processor.key_buffer
         app.timeoutlen = (
             _DIALOG_TIMEOUTLEN if keys and keys[0].key == Keys.Escape
             else self._app_timeoutlen
         )
+        opening = self._opening
+        if opening is not None:
+            opening.follow_edit()
         region = self._region()
         if region is not None:
             region.settle()
@@ -1021,7 +1024,8 @@ class DialogManager:
 
     def _after_render(self, _app: object) -> None:
         """After a draw: whether the open dialog was drawn as itself, or
-        something else in its place (its quiet time, see Opening); draw
+        something else in its place (its quiet time, see Opening), and
+        whether a field edit is on top (an edit an Escape ended); draw
         again if it changed whether a widget in the open dialog's body has
         something to scroll (OverflowScrollbar)."""
         opening = self._opening
@@ -1029,6 +1033,7 @@ class DialogManager:
             return
         if opening.is_open:
             opening.drawn(itself=self._drawn_as_itself())
+            opening.follow_edit()
         if not all(bar.settled() for bar in opening.dialog._scrollbars):
             self._session.app.invalidate()
 
