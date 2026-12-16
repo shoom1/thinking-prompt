@@ -187,11 +187,13 @@ class Dialog:
     returns: the result, Escape handling and the options below.
 
     Nobody answers a dialog they haven't seen: it takes no keys until it
-    has been drawn, and while the typing that was going on as it opened
-    continues (keys under 0.4 s apart), it ignores the keys that answer
-    it (Enter, Space, Escape, letters, digits) and takes the ones that
-    move (the arrows, Tab). Escape read with an arrow (Alt+arrow) is
-    ignored; Escape with a letter closes the dialog.
+    has been drawn (while a "too small" notice stands in for it, only
+    Escape, if escapable, and Ctrl+C). After its first draw and after a
+    field edit ends, it ignores the keys that answer it (Enter, Space,
+    Escape, letters, digits, a paste) until 0.4 s pass with no key; the
+    arrows, Home/End, PgUp/PgDn and Tab move meanwhile. Ctrl+C always
+    works. Escape read with an arrow (Alt+arrow) is ignored; Escape with
+    a letter closes the dialog. Two-key bindings work in a dialog.
 
     The class attributes are the only defaults: constructor arguments
     override them per instance, subclasses override them as class attributes.

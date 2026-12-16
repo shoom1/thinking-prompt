@@ -2137,8 +2137,9 @@ class TestTheAppsOwnKeys:
 
 
 class TestKeysTypedAsADialogOpens:
-    """A dialog takes no key until it has been drawn, nor while the typing
-    going on when it opened goes on: nobody answers what they haven't seen.
+    """A dialog takes no key until it has been drawn, and ignores the keys
+    that answer it until 0.4 s pass with no key after its first draw:
+    nobody answers what they haven't seen.
     (Keys used to reach it at once: a sentence typed on while an approval
     opened pressed its focused button.)"""
 

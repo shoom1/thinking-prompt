@@ -581,12 +581,26 @@ Escape closes any dialog and returns `None` (or the dialog's
 `escapable=False` to `Dialog(...)`, or set `escapable = False` on a
 subclass.
 
-A dialog takes no keys until it has been drawn, and while the typing that
-was going on as it opened continues, it ignores the keys that answer it
-(Enter, Space, Escape, letters, digits): a sentence typed on as an
-approval opens can't answer it. The first key after a pause goes through. A headless test
-that types at a dialog waits for it to be drawn, and types 0.4 s after
-the line that opened it.
+A dialog takes no keys until it has been drawn. While a "Terminal too
+small" notice stands in for it, it takes only Escape (if it's escapable)
+and Ctrl+C.
+
+After its first draw, after a field edit ends, and after it's drawn again
+following a notice, a dialog ignores the keys that answer it (Enter, Space,
+Escape, letters, digits, a paste) until 0.4 s pass with no key. The arrows,
+Home/End, PgUp/PgDn and Tab move meanwhile, and they count as keys for the
+0.4 s. Ctrl+C always works. So a sentence typed on as an approval opens, or
+an Enter pressed twice, can't answer it. An Escape read together with an
+arrow (Alt+arrow) is ignored; Escape with a letter closes the dialog. After
+a dialog closes, Enter at the prompt does nothing until the user types a key
+or 0.4 s pass with no key: what they type meanwhile is kept, and Enter then
+sends the whole line.
+
+Two-key bindings (Ctrl+X Ctrl+K) work while a dialog is open. A key binding
+you add with `eager=True` outranks a dialog's keys, also while it settles.
+A `Dialog` shows in one place at a time: showing one whose last show hasn't
+finished closing raises `RuntimeError`. A headless test that types at a
+dialog waits for it to be drawn, then 0.4 s, before keys that answer it.
 
 A `Dialog` needs something to take keyboard focus: a button, a field, or
 a focusable body (a `TextArea`, say). Otherwise `show_dialog()` raises
@@ -912,6 +926,7 @@ removed (coming from 0.3? Its notes are in the
 | Ctrl+D while a handler runs: exits | Stop the handler with Ctrl+C first: Ctrl+D exits at an idle prompt |
 | `session.exit()` in a handler cancels the handler at its next `await` | The handler runs to its end, then the session stops (Ctrl+C still cancels it). From anywhere else, `exit()` stops the session at once, as before |
 | A dialog open when the session exits raises `asyncio.CancelledError` | `EOFError`, as `prompt_async()` raises it. A dialog the running handler awaits is cancelled with the handler, as before: the session stopping cancels it |
+| A dialog took keys as soon as it opened (a sentence typed on as it opened could answer it), under the "Terminal too small" notice too, and Enter at the prompt right after it closed sent the line | It ignores the keys that answer it (Enter, Space, Escape, letters, digits) until it has been drawn and 0.4 s pass with no key, also after a field edit; under the notice only Escape and Ctrl+C work; Enter at the prompt waits until the user types or 0.4 s pass. A test that types at a dialog waits for its draw, then 0.4 s |
 | Style field `history`, classes `history.*` (`history.user-message`, ...) | `transcript`, `transcript.*` (`transcript.user-message`, ...). The class names aren't covered by [Stability](#stability): style with the field |
 | Style fields `radio_list`, `radio_selected`, `checkbox_list`, `checkbox_selected` (classes `radio-*`, `checkbox-*`) | Drop them: the dialog fields use the `field_*` styles |
 
