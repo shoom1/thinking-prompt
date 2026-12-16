@@ -58,6 +58,8 @@ from prompt_toolkit.layout.containers import is_container
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Label
 
+from . import _scopes
+from ._scopes import _ALT_KEYS, _MOVING_KEYS, _PASSED_KEYS
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .dialog_box import BoxPresenter
 from .dialog_inline import InlinePresenter, InlineView
@@ -86,37 +88,6 @@ if TYPE_CHECKING:
     from .session import ThinkingPromptSession
 
 logger = logging.getLogger(__name__)
-
-# A dialog takes no key until it has been drawn, nor while the typing going
-# on when it opened goes on: keys under this many seconds apart. Nobody
-# answers what they haven't seen (an approval opening as the user types on
-# would take a Space or Enter). The first key after a pause goes through.
-_SETTLE_SECONDS = 0.4
-
-# Keys a settling dialog lets through: Ctrl+C stops the query (and the
-# dialog with it), the rest aren't typing.
-_PASSED_KEYS = frozenset({
-    Keys.ControlC, Keys.SIGINT, Keys.CPRResponse,
-    Keys.Vt100MouseEvent, Keys.WindowsMouseEvent,
-})
-
-# Keys that move the cursor or the focus and answer nothing: a dialog lets
-# them through once drawn, while the typing goes on too, so the focus is
-# where the user put it when a key that answers comes after a pause.
-_MOVING_KEYS = frozenset({
-    Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
-    Keys.PageUp, Keys.PageDown, Keys.Tab, Keys.BackTab,
-})
-
-# Keys that, read with an Escape before them, make an Alt key, not typing:
-# xterm sends Alt+arrow as one sequence, read as Escape and the arrow.
-# Escape and a letter may be typing right after an Escape (the terminal
-# holds a lone Escape 0.5 s, and keys typed meanwhile come with it): that
-# stays Escape, the safe answer.
-_ALT_KEYS = frozenset({
-    Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
-    Keys.PageUp, Keys.PageDown, Keys.Delete, Keys.Insert,
-})
 
 # How long prompt_toolkit waits, after a key that starts a longer binding,
 # for the rest (its timeoutlen) while a dialog is open. Escape starts the
@@ -959,7 +930,7 @@ class DialogManager:
             return True
         if not self._typed_on:
             return False
-        if self._session._since_last_key() >= _SETTLE_SECONDS:
+        if self._session._since_last_key() >= _scopes._SETTLE_SECONDS:
             self._typed_on = False  # a pause: the dialog takes keys from now on
             return False
         return not all(press.key in _MOVING_KEYS for press in keys)
@@ -1155,7 +1126,7 @@ class DialogManager:
             self._app_timeoutlen = self._session.app.timeoutlen
             self._session.app.timeoutlen = _DIALOG_TIMEOUTLEN
             self._drawn = False
-            self._typed_on = self._session._since_last_key() < _SETTLE_SECONDS
+            self._typed_on = self._session._since_last_key() < _scopes._SETTLE_SECONDS
             self._drop_pending_keys()
             key_processor = self._session.app.key_processor
             key_processor.after_key_press += self._key_pressed

@@ -27,7 +27,7 @@ from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.widgets import Button, Label, RadioList, TextArea
 
 from tests.helpers import transcript_texts
-from thinking_prompt import dialog as dialog_module
+from thinking_prompt import _scopes as scopes_module
 from thinking_prompt import (
     ButtonConfig,
     CheckboxField,
@@ -2147,7 +2147,7 @@ class TestKeysTypedAsADialogOpens:
     @pytest.fixture(autouse=True)
     def _settle(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # The suite sets 0 (conftest); these tests time the real thing.
-        monkeypatch.setattr(dialog_module, "_SETTLE_SECONDS", self.SETTLE)
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", self.SETTLE)
 
     @pytest.mark.parametrize(("placement", "typed"), [("box", "fix the tests"), ("inline", "use 2 workers")])
     async def test_keys_read_before_the_first_draw_are_dropped(self, placement: str, typed: str):
