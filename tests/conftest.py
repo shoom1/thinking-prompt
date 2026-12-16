@@ -128,3 +128,14 @@ def _dialogs_take_keys_once_drawn(monkeypatch: pytest.MonkeyPatch) -> None:
     keys read before the dialog's first draw: scripts wait for
     dialog_rendered()."""
     monkeypatch.setattr("thinking_prompt.dialog._SETTLE_SECONDS", 0.0)
+
+
+SETTLE = 0.3
+
+
+@pytest.fixture
+def quiet_time(monkeypatch: pytest.MonkeyPatch) -> float:
+    """The quiet time a test about timing runs with: 0.3 s (the autouse
+    fixture above makes it 0)."""
+    monkeypatch.setattr("thinking_prompt.dialog._SETTLE_SECONDS", SETTLE)
+    return SETTLE

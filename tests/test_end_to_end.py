@@ -100,6 +100,23 @@ class _RecordingOutput(_ShortOutput):
         return "".join(self.written).replace("\r", "")
 
 
+class _CprOutput(_RecordingOutput):
+    """A _RecordingOutput that answers cursor-position requests the way a
+    terminal does: a reply on ``inp`` 1 ms after the ask (row 5, column 1)."""
+
+    responds_to_cpr = True
+
+    def __init__(self, inp: PipeInput, rows: int = 12, columns: int = 80) -> None:
+        _RecordingOutput.__init__(self, rows, columns=columns)
+        self._inp = inp
+
+    def get_rows_below_cursor_position(self) -> int:
+        raise NotImplementedError  # as a vt100 output's does
+
+    def ask_for_cpr(self) -> None:
+        asyncio.get_running_loop().call_later(0.001, self._inp.send_text, "\x1b[5;1R")
+
+
 def settings_form(fields: list[Any], *, title: str = "Settings", **kwargs: Any) -> Dialog:
     """A settings form as a client builds one: the fields, then Save (every
     value) and Cancel; 60 columns wide in a box unless ``width`` says."""
@@ -159,6 +176,53 @@ def dialog_rendered(session: ThinkingPromptSession) -> bool:
     navigation keys (Tab/Shift-Tab) only after this holds."""
     layout = session.app.layout
     return dialog_open(session) and layout.current_window in layout.visible_windows
+
+
+class KeyCounter:
+    """Counts the keys the session's key processor has handled, a key a
+    dialog drops included, a cursor-position reply not."""
+
+    def __init__(self, session: ThinkingPromptSession) -> None:
+        self.count = 0
+        session.app.key_processor.after_key_press += self._pressed
+
+    def _pressed(self, _: Any) -> None:
+        self.count += 1
+
+    async def reaches(self, n: int, timeout: float = 2.0) -> None:
+        """Wait until ``n`` keys have been handled."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while self.count < n:
+            if asyncio.get_running_loop().time() > deadline:
+                raise AssertionError(f"{self.count} keys handled, not {n}")
+            await asyncio.sleep(0.01)
+
+
+def at_own_draw(
+    session: ThinkingPromptSession, inp: PipeInput, keys: str, *, hold: float = 0.0
+) -> None:
+    """Once: in the loop turn after the first render that shows the open
+    dialog, send ``keys`` (if any), then block the loop for ``hold`` seconds."""
+    app = session.app
+    scheduled = False
+
+    def act() -> None:
+        # Removed here, not in after_render: a handler removed during the
+        # event's own iteration makes it skip the next one (the dialog's).
+        app.after_render.remove_handler(after_render)
+        if keys:
+            inp.send_text(keys)
+        if hold > 0:
+            time.sleep(hold)
+
+    def after_render(_: Any) -> None:
+        nonlocal scheduled
+        if scheduled or not dialog_rendered(session):
+            return
+        scheduled = True
+        asyncio.get_running_loop().call_soon(act)
+
+    app.after_render += after_render
 
 
 def inline_open(session: ThinkingPromptSession) -> bool:
@@ -270,6 +334,45 @@ async def run_with(
         if not run.done():
             session.exit()
         await asyncio.wait_for(run, timeout=2)
+
+
+class TestTimingHelpers:
+    async def test_a_key_counter_counts_a_key_a_dialog_drops(self, quiet_time):
+        """Keys dropped before a dialog's first draw are still handled keys."""
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def handler(text: str) -> None:
+                inp.send_text("x")  # read before the dialog's first draw: dropped
+                time.sleep(0.05)
+                await session.yes_no_dialog("Q", "Sure?")
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await counter.reaches(4)  # g, o, Enter, x
+                await wait_until(lambda: dialog_rendered(session))
+                assert dialog_open(session)
+
+            await run_with(session, handler, script)
+
+    async def test_at_own_draw_sends_in_the_turn_after_the_first_draw(self):
+        seen: list[bool] = []
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def handler(text: str) -> None:
+                at_own_draw(session, inp, RIGHT, hold=0.1)
+                await session.yes_no_dialog("Q", "Sure?")
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await counter.reaches(4)  # g, o, Enter, Right
+                seen.append(dialog_rendered(session))
+                inp.send_text(ENTER)  # Right moved the focus to No
+                await wait_until(lambda: not dialog_open(session))
+
+            await run_with(session, handler, script)
+        assert seen == [True]
 
 
 class TestCtrlCWithIdleBox:
@@ -2272,7 +2375,7 @@ class TestDialogEscape:
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
-                await wait_until(lambda: dialog_open(session))
+                await wait_until(lambda: dialog_rendered(session))
                 inp.send_text(ESCAPE)
                 await wait_until(lambda: results == [None])
 
@@ -2288,7 +2391,7 @@ class TestDialogEscape:
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
-                await wait_until(lambda: dialog_open(session))
+                await wait_until(lambda: dialog_rendered(session))
                 inp.send_text(ESCAPE)
                 await asyncio.sleep(1.0)  # past prompt_toolkit's Escape timeout
                 assert results == [] and dialog_open(session)
@@ -2582,7 +2685,7 @@ class TestDialogsEndToEnd:
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
-                await wait_until(lambda: dialog_open(session))
+                await wait_until(lambda: dialog_rendered(session))
                 inp.send_text(ESCAPE)
                 await wait_until(lambda: results == [False])
 
