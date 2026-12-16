@@ -11,18 +11,25 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import enum
+import time
 from collections.abc import Callable
-from typing import TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
+from prompt_toolkit.key_binding.key_processor import KeyPress
 from prompt_toolkit.keys import Keys
+
+if TYPE_CHECKING:
+    from prompt_toolkit.application import Application
+
+    from .dialog import Dialog
 
 T = TypeVar("T")
 S = TypeVar("S", bound="Scope")
 
-# A dialog takes no key until it has been drawn, nor while the typing going
-# on when it opened goes on: keys under this many seconds apart. Nobody
-# answers what they haven't seen (an approval opening as the user types on
-# would take a Space or Enter). The first key after a pause goes through.
+# The quiet time: a dialog takes no key until it has been drawn, and then
+# none that answers it until this many seconds have passed with no key read.
+# Nobody answers what they haven't seen (an approval opening as the user
+# types on would take a Space or Enter).
 _SETTLE_SECONDS = 0.4
 
 # Keys a dialog lets through while it settles: Ctrl+C stops the query (and the
@@ -135,3 +142,121 @@ def context_in(scope: Scope) -> contextvars.Context:
 
 def call_in(scope: Scope, fn: Callable[[], T]) -> T:
     return context_in(scope).run(fn)
+
+
+class Opening(Scope):
+    """One show_dialog(). Entered when it claims the slot; available once
+    it has been drawn as itself and the quiet time has then passed with no
+    key read; unavailable once its result is set (a button, Escape,
+    set_result(), EOFError, a cancel); exited once the manager's cleanup is
+    done."""
+
+    def __init__(
+        self,
+        dialog: Dialog,
+        owner: Scope | None,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
+        super().__init__(owner)
+        self.dialog = dialog
+        self.future: asyncio.Future[Any] = loop.create_future()
+        self.future.add_done_callback(self._result_set)
+        self._timer = QuietTimer(self._quiet, loop)
+        # The last render drew it as itself.
+        self.shown = False
+        # When a notice began standing in for it (None: none does).
+        self.notice_since: float | None = None
+        self.available_since: float | None = None
+        # A field edit in it is on top.
+        self.editing = False
+
+    def drawn(self, itself: bool) -> None:
+        """After each render while it's open: the first draw as itself
+        starts the quiet time."""
+        if itself and self.is_open and not self.shown:
+            self.shown = True
+            self._timer.restart()
+
+    def key_read(self) -> None:
+        """A key read while it settles (dropped or let through): the quiet
+        time starts again."""
+        if self.state is State.ENTERED and self.shown:
+            self._timer.restart()
+
+    def answer(self, value: Any) -> None:
+        """Set its result, while it's open. Unavailable at once: a key read
+        in the same turn (two Enters in one read) sees it, where the
+        future's callbacks wait for the next turn."""
+        if self.is_open and not self.future.done():
+            self.future.set_result(value)
+            # Now: the done-callbacks run a loop turn later, after a second key in the same read.
+            self._result_set(self.future)
+
+    def exit(self) -> None:
+        super().exit()
+        self._timer.cancel()
+
+    def _quiet(self) -> None:
+        if self.state is State.ENTERED and self.shown:
+            self.state = State.AVAILABLE
+            self.available_since = time.monotonic()
+
+    def _result_set(self, _future: object) -> None:
+        if self.state is not State.EXITED:
+            self.state = State.UNAVAILABLE
+        self._timer.cancel()
+
+
+class KeyGate:
+    """Whether the key being read is dropped: the filter of the session's
+    eager Keys.Any binding. Each show re-adds that binding last, after the
+    other Keys.Any bindings; eager, it outranks every non-eager binding,
+    but an eager binding on a named key still outranks it (prompt_toolkit
+    ranks Keys.Any bindings below named ones). Each key is decided once,
+    as the first key of a sequence, from the scope on top of the screen."""
+
+    def __init__(
+        self,
+        app: Application[Any],
+        top: Callable[[], Scope | None],
+    ) -> None:
+        self._app = app
+        self._top = top
+        # The key last decided and the decision: the filter is asked
+        # several times per key.
+        self._decided: tuple[KeyPress, bool] | None = None
+        self._dropped_tails: list[KeyPress] = []
+
+    def drops(self) -> bool:
+        processor = self._app.key_processor
+        if len(processor.key_buffer) != 1:
+            return False  # the rest of a sequence whose first key was delivered
+        head = processor.key_buffer[0]
+        if self._decided is not None and self._decided[0] is head:
+            return self._decided[1]
+        drop = self._decide(head)
+        self._decided = (head, drop)
+        return drop
+
+    def forget(self) -> None:
+        """Clear the decisions: a dialog opens or closes."""
+        self._decided = None
+        self._dropped_tails = []
+
+    def _decide(self, head: KeyPress) -> bool:
+        if head.key in _PASSED_KEYS:  # G1: Ctrl+C, and what isn't typing
+            return False
+        top = self._top()
+        if isinstance(top, Opening):
+            return self._at_dialog(top, head)
+        return False
+
+    def _at_dialog(self, opening: Opening, head: KeyPress) -> bool:
+        if not opening.shown:  # G3: not drawn yet, so every key is typing going on
+            return True
+        if opening.state is State.AVAILABLE:
+            return False
+        # G3: drawn and settling. Each key read restarts the quiet time;
+        # the keys that move go through.
+        opening.key_read()
+        return head.key not in _MOVING_KEYS

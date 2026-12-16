@@ -11,11 +11,9 @@ import asyncio
 import contextvars
 import ctypes
 import logging
-import math
 import os
 import select
 import sys
-import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Container, Coroutine, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -60,6 +58,7 @@ from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.styles import BaseStyle, DynamicStyle, Style, merge_styles
 
+from ._scopes import KeyGate, Scope
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .app_info import AppInfo
 from .display import Display
@@ -527,7 +526,9 @@ class ThinkingPromptSession:
         # Create components
         self._default_buffer = self._create_default_buffer()
         self.app = self._create_application()
-        self._last_key_at = -math.inf
+        # Decides whether the key being read is dropped (the eager binding
+        # in _create_key_bindings): from the scope on top of the screen.
+        self._gate = KeyGate(self.app, self._on_top)
         self.app.key_processor.after_key_press += self._key_read
         if _is_rich_renderable(status_text):
             # Drawn as ANSI, as the status_text setter draws one.
@@ -602,15 +603,13 @@ class ThinkingPromptSession:
             if self._echo_input:
                 self._display.user_input(self._get_prompt_string(), text)
 
-    def _dialog_keys_held(self) -> bool:
-        """Whether an open dialog drops the key being read."""
-        return self._dialog_manager is not None and self._dialog_manager._keys_held()
-
-    def _since_last_key(self) -> float:
-        """Seconds since the last key was processed, or dropped as a dialog
-        opened (a dialog that opens as the user types holds its keys:
-        DialogManager._keys_held)."""
-        return time.monotonic() - self._last_key_at
+    def _on_top(self) -> Scope | None:
+        """The scope on top of the screen, which the keys go to: the open
+        dialog's opening, else None."""
+        manager = self._dialog_manager
+        if manager is not None and manager._opening is not None:
+            return manager._opening
+        return None
 
     def _history_failed(self, exc: Exception) -> None:
         """Storing a line in the input history raised: logged each time,
@@ -625,7 +624,6 @@ class ThinkingPromptSession:
         """A key processed. The app's first read of its input brings the
         keys the terminal held from before it started, all at once:
         typeahead, if there were any, ends once they're processed."""
-        self._last_key_at = time.monotonic()
         if self._typeahead and not self._typeahead_ending:
             self._typeahead_ending = True
             asyncio.get_running_loop().call_soon(self._end_typeahead)
@@ -917,14 +915,19 @@ class ThinkingPromptSession:
             self._default_buffer.document = Document(text, len(text))
             self._invalidate()
 
-        # A dialog that isn't settled drops the keys that reach it
-        # (DialogManager._keys_held). Among the app's own bindings, so it's
+        # The key gate (KeyGate.drops): a dialog that isn't settled drops
+        # the keys that reach it. Among the app's own bindings, so it's
         # found before a dialog's first draw too, when its windows aren't
-        # linked to their parents yet; eager, so it outranks the bindings
-        # of the keys it drops.
-        @kb.add(Keys.Any, filter=Condition(self._dialog_keys_held), eager=True)
-        def hold(event: KeyPressEvent) -> None:
-            """A key typed at a dialog that isn't settled yet: dropped."""
+        # linked to their parents yet; eager, so it outranks every
+        # non-eager binding of the keys it drops (each show puts it after
+        # the other Keys.Any bindings; an eager binding on a named key
+        # still outranks it). The filter reads the gate when asked: the
+        # gate is made with the app, after these bindings.
+        @kb.add(Keys.Any, filter=Condition(lambda: self._gate.drops()), eager=True)
+        def gate(event: KeyPressEvent) -> None:
+            """A key the gate drops: nothing happens."""
+
+        self._gate_handler = gate
 
         # Expand/collapse — toggle all via manager
         @kb.add(self._expand_key, filter=Condition(self._manager.can_toggle))

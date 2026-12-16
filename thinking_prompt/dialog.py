@@ -37,7 +37,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, replace
 from typing import (
@@ -52,14 +51,14 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import AnyFormattedText, FormattedText
 from prompt_toolkit.formatted_text.base import OneStyleAndTextTuple
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+from prompt_toolkit.key_binding.key_bindings import Binding
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import AnyContainer, Container, Float, HSplit, Window, to_container
 from prompt_toolkit.layout.containers import is_container
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Label
 
-from . import _scopes
-from ._scopes import _ALT_KEYS, _MOVING_KEYS, _PASSED_KEYS
+from ._scopes import _ALT_KEYS, Opening, chain
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .dialog_box import BoxPresenter
 from .dialog_inline import InlinePresenter, InlineView
@@ -346,7 +345,8 @@ class Dialog:
         # while there's something for them to scroll (_content()).
         self._scrollbars: list[OverflowScrollbar] = []
 
-        self._result_future: asyncio.Future | None = None
+        # The show under way (in any session) until its cleanup is done.
+        self._opening: Opening | None = None
         self._manager: DialogManager | None = None
         # A callable body that failed is logged once (_drawn_body).
         self._body_failed = False
@@ -462,8 +462,8 @@ class Dialog:
         Args:
             value: The value to return from show_dialog().
         """
-        if self._result_future and not self._result_future.done():
-            self._result_future.set_result(value)
+        if self._opening is not None:
+            self._opening.answer(value)
 
     def cancel(self) -> None:
         """
@@ -522,10 +522,10 @@ class Dialog:
         # The opening this button belongs to: once its result is set, a
         # press read before the dialog came down (two Enters in one read)
         # does nothing; the handler doesn't run again.
-        opening = self._result_future
+        opening = self._opening
 
         def click() -> None:
-            if opening is not None and opening.done():
+            if opening is not None and not opening.is_open:
                 return
             if handler is None:
                 self.set_result(cfg.result)
@@ -554,27 +554,25 @@ class Dialog:
 
     def _is_open(self) -> bool:
         """An opening is under way (in any session): its result isn't set."""
-        return self._result_future is not None and not self._result_future.done()
+        return self._opening is not None and self._opening.is_open
 
-    def _end_opening(self) -> None:
-        """The opening is over (answered, failed or abandoned): a result
-        set from now on answers nothing."""
-        if self._result_future is not None and not self._result_future.done():
-            self._result_future.cancel()
-        self._manager = None
-
-    def _prepare(self, manager: DialogManager, placement: Placement = "box") -> asyncio.Future:
+    def _prepare(self, manager: DialogManager, placement: Placement = "box") -> Opening:
         """Prepare the dialog for showing (called by DialogManager): the
-        fields start afresh, from ``values=`` or their defaults."""
+        fields start afresh, from ``values=`` or their defaults. Returns
+        the new opening, owned by the scope the caller runs in."""
         _check_shown(self.title, self.body, self.escapable)
         _check_parts(self.fields, self.buttons)
         _check_sizes(self)
-        self._manager = manager
         self._placement = placement
         self._form = self._new_form()
-        loop = asyncio.get_running_loop()
-        self._result_future = loop.create_future()
-        return self._result_future
+        # Once nothing above can raise: a dialog that fails to prepare
+        # keeps no manager.
+        self._manager = manager
+        scopes = chain()
+        self._opening = Opening(
+            self, scopes[-1] if scopes else None, asyncio.get_running_loop()
+        )
+        return self._opening
 
 
 def _yes_no_dialog(
@@ -768,6 +766,18 @@ def _check_body(body: object) -> None:
     )
 
 
+def _add_again(kb: KeyBindings, binding: Binding) -> None:
+    """Add ``binding`` to ``kb`` again, as it was: last."""
+    kb.add(
+        *binding.keys,
+        filter=binding.filter,
+        eager=binding.eager,
+        is_global=binding.is_global,
+        save_before=binding.save_before,
+        record_in_macro=binding.record_in_macro,
+    )(binding.handler)
+
+
 def _nothing_to_focus(dialog: Dialog) -> str:
     return (
         f"Dialog {dialog.title!r} has nothing to focus: give it a "
@@ -791,12 +801,8 @@ class DialogManager:
 
     def __init__(self, session: ThinkingPromptSession) -> None:
         self._session = session
-        self._visible = False  # a dialog is open
-        self._current_dialog: Dialog | None = None
-        # The open dialog has been drawn; the typing going on when it
-        # opened goes on (see _keys_held).
-        self._drawn = False
-        self._typed_on = False
+        # The open dialog's opening (None: no dialog is open).
+        self._opening: Opening | None = None
         # The app's own timeoutlen, put back when the dialog closes.
         self._app_timeoutlen = 0.0
         self._injected = False
@@ -830,10 +836,11 @@ class DialogManager:
             it) where nothing binds it: ignored, not read as Escape and an
             arrow (Escape closed the dialog)."""
 
-        @kb.add("escape", filter=Condition(lambda: self._visible))
+        @kb.add("escape", filter=Condition(lambda: self._opening is not None))
         def handle_escape(event: Any) -> None:
-            dialog = self._current_dialog
-            if dialog and dialog.escapable:
+            opening = self._opening
+            dialog = opening.dialog if opening is not None else None
+            if dialog is not None and dialog.escapable:
                 dialog.set_result(dialog.escape_result)
 
         overflows = Condition(self._overflows)
@@ -877,8 +884,8 @@ class DialogManager:
         that's a widget in the region that moves its own cursor: neither
         one of the fields' rows nor a field being edited."""
         region = self._region()
-        dialog = self._current_dialog
-        if not self._visible or region is None or dialog is None or dialog._form.is_editing():
+        opening = self._opening
+        if opening is None or region is None or opening.dialog._form.is_editing():
             return None
         layout = get_app().layout
         window = layout.current_window
@@ -906,7 +913,7 @@ class DialogManager:
 
     def _overflows(self) -> bool:
         region = self._region()
-        return self._visible and region is not None and region.overflows
+        return self._opening is not None and region is not None and region.overflows
 
     def _scroll(self, *, lines: int = 0, pages: int = 0) -> None:
         region = self._region()
@@ -914,33 +921,12 @@ class DialogManager:
             region.scroll(lines)
             region.page(pages)
 
-    def _keys_held(self) -> bool:
-        """Whether the key being read is dropped: a dialog is open that
-        hasn't been drawn yet (any key: it's typing going on, too), or the
-        typing going on when it opened goes on (no gap of _SETTLE_SECONDS
-        yet) and the key can answer it (moving keys go through). Ctrl+C
-        and what isn't typing (_PASSED_KEYS) go through."""
-        if not self._visible:
-            return False
-        keys = self._session.app.key_processor.key_buffer
-        if any(press.key in _PASSED_KEYS for press in keys):
-            return False
-        if not self._drawn:
-            self._typed_on = True
-            return True
-        if not self._typed_on:
-            return False
-        if self._session._since_last_key() >= _scopes._SETTLE_SECONDS:
-            self._typed_on = False  # a pause: the dialog takes keys from now on
-            return False
-        return not all(press.key in _MOVING_KEYS for press in keys)
-
     def _alt_key(self) -> bool:
         """Whether the keys being read are an Alt+arrow: Escape and a key
         that can't be typing (_ALT_KEYS) read with it, a dialog open.
         Escape alone (the start of one, waiting for the rest) counts, so
         the arrow can come."""
-        if not self._visible:
+        if self._opening is None:
             return False
         keys = self._session.app.key_processor.key_buffer
         return len(keys) < 2 or keys[1].key in _ALT_KEYS
@@ -949,18 +935,14 @@ class DialogManager:
         """Keys pressed before the dialog existed aren't for it: drop the
         ones still on their way. The terminal holds a lone Escape 0.5 s,
         and the prompt then waits for the key of an Alt key: an Escape
-        pressed at the prompt just before closed the dialog. They're typing
-        going on as it opens: the keys that answer wait for a pause. Replies
-        to the renderer's cursor requests go on."""
+        pressed at the prompt just before closed the dialog. Replies to the
+        renderer's cursor requests go on."""
         app = self._session.app
         processor = app.key_processor
         # The processor's keys came first (an Escape it holds for an Alt key).
         pending = [*processor.key_buffer, *app.input.flush_keys()]
         processor.key_buffer.clear()  # the processor's own list: cleared in place
         replies = [press for press in pending if press.key == Keys.CPRResponse]
-        if len(replies) < len(pending):
-            self._typed_on = True
-            self._session._last_key_at = time.monotonic()
         if replies:
             processor.feed_multiple(replies)
             processor.process_keys()
@@ -987,14 +969,17 @@ class DialogManager:
             for binding in self._key_bindings.bindings:
                 if any(b.handler is binding.handler for b in app_kb.bindings):
                     app_kb.remove(binding.handler)
-                app_kb.add(
-                    *binding.keys,
-                    filter=binding.filter,
-                    eager=binding.eager,
-                    is_global=binding.is_global,
-                    save_before=binding.save_before,
-                    record_in_macro=binding.record_in_macro,
-                )(binding.handler)
+                _add_again(app_kb, binding)
+            # The session's key gate comes after them, and after the other
+            # Keys.Any bindings: of two eager bindings ranked alike the
+            # later wins. As an eager binding it outranks every non-eager
+            # one; an eager binding on a named key still outranks it
+            # (prompt_toolkit ranks Keys.Any bindings below named ones).
+            gate = self._session._gate_handler
+            found = next((b for b in app_kb.bindings if b.handler is gate), None)
+            if found is not None:
+                app_kb.remove(gate)
+                _add_again(app_kb, found)
         elif app_kb is None:
             self._session.app.key_bindings = self._key_bindings
         elif not self._merged:
@@ -1011,13 +996,16 @@ class DialogManager:
 
         self._injected = True
 
-    def _settle_scrollbars(self, _app: object) -> None:
-        """After a draw: the open dialog has been drawn (it takes keys,
-        see _keys_held); draw again if it changed whether a widget in the
-        open dialog's body has something to scroll (OverflowScrollbar)."""
-        self._drawn = True
-        dialog = self._current_dialog
-        if dialog is not None and not all(bar.settled() for bar in dialog._scrollbars):
+    def _after_render(self, _app: object) -> None:
+        """After a draw: the open dialog has been drawn (its quiet time
+        starts, see Opening); draw again if it changed whether a widget in
+        the open dialog's body has something to scroll (OverflowScrollbar)."""
+        opening = self._opening
+        if opening is None:
+            return
+        if opening.is_open:
+            opening.drawn(itself=True)
+        if not all(bar.settled() for bar in opening.dialog._scrollbars):
             self._session.app.invalidate()
 
     async def show(self, dialog: Dialog) -> Any:
@@ -1087,7 +1075,7 @@ class DialogManager:
         )
         check_placement(placement)
 
-        if self._current_dialog is not None:
+        if self._opening is not None:
             raise RuntimeError(
                 "A dialog is already being shown: one at a time. Wait for "
                 "it to close before showing another one (tasks that may "
@@ -1104,13 +1092,16 @@ class DialogManager:
         self._inject_float_container()
         self._put_key_bindings_last()
 
-        # Everything after claiming the slot runs under the finally below:
-        # if building or focusing the dialog raises (a bug in a custom
-        # build_body, nothing focusable), the manager must not be left
-        # believing a dialog is open — it would refuse every later one.
-        self._current_dialog = dialog
+        # The opening claims the slot. Everything after runs under the
+        # finally below: if building or focusing the dialog raises (a bug
+        # in a custom build_body, nothing focusable), the manager must not
+        # be left believing a dialog is open — it would refuse every later
+        # one.
+        opening = dialog._prepare(self, placement)
+        self._opening = opening
+        self._session._gate.forget()
+        timeout_set = False
         try:
-            future = dialog._prepare(self, placement)
             target: AnyContainer | None
             if placement == "box":
                 box = self._box.open(dialog)
@@ -1122,15 +1113,13 @@ class DialogManager:
             else:
                 target = self._inline.open(dialog, self._box.root).focus
 
-            self._visible = True
             self._app_timeoutlen = self._session.app.timeoutlen
             self._session.app.timeoutlen = _DIALOG_TIMEOUTLEN
-            self._drawn = False
-            self._typed_on = self._session._since_last_key() < _scopes._SETTLE_SECONDS
+            timeout_set = True
             self._drop_pending_keys()
             key_processor = self._session.app.key_processor
             key_processor.after_key_press += self._key_pressed
-            self._session.app.after_render += self._settle_scrollbars
+            self._session.app.after_render += self._after_render
             if target is None:
                 raise ValueError(_nothing_to_focus(dialog))
             try:
@@ -1147,30 +1136,33 @@ class DialogManager:
             # with it. A dialog the cancel doesn't reach gets EOFError, as
             # prompt_async() would: nothing cancelled its awaiter.
             def abandon(_app_done: object) -> None:
-                if future.done():
+                if opening.future.done():
                     return
                 self._session._cancel_query()
-                if not future.done():
-                    future.set_exception(EOFError())
+                if not opening.future.done():
+                    opening.future.set_exception(EOFError())
 
             app_done.add_done_callback(abandon)
             try:
-                result = await future
+                result = await opening.future
             finally:
                 app_done.remove_done_callback(abandon)
         finally:
             # Hide dialog and restore focus
             # (Removing a handler that was never added does nothing.)
             self._session.app.key_processor.after_key_press -= self._key_pressed
-            self._session.app.after_render -= self._settle_scrollbars
-            if self._visible:
+            self._session.app.after_render -= self._after_render
+            if timeout_set:
                 self._session.app.timeoutlen = self._app_timeoutlen
-            self._visible = False
-            self._current_dialog = None
-            dialog._end_opening()
             self._box.close()
             self._inline.close()
             self._session.app.layout.focus(self._session._default_buffer)
             self._session.app.invalidate()
+            opening.exit()
+            self._opening = None
+            if dialog._opening is opening:
+                dialog._opening = None
+                dialog._manager = None
+            self._session._gate.forget()
 
         return result

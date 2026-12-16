@@ -167,7 +167,7 @@ def echoed_inputs(session: ThinkingPromptSession) -> list[str]:
 
 def dialog_open(session: ThinkingPromptSession) -> bool:
     dm = session._dialog_manager
-    return dm is not None and dm._visible
+    return dm is not None and dm._opening is not None
 
 
 def dialog_rendered(session: ThinkingPromptSession) -> bool:
@@ -2011,8 +2011,8 @@ class TestCtrlDInDialog:
 
             def editing() -> bool:
                 dm = session._dialog_manager
-                dialog = dm._current_dialog if dm else None
-                return dialog is not None and dialog._form.controls[0].is_editing
+                opening = dm._opening if dm else None
+                return opening is not None and opening.dialog._form.controls[0].is_editing
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
@@ -2195,20 +2195,184 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
-    async def test_a_dialog_opened_while_nobody_types_takes_the_first_key(self):
+    @pytest.mark.parametrize(("placement", "key", "delay"), [
+        ("box", ENTER, 0.05), ("box", " ", 0.15), ("inline", ENTER, 0.05), ("inline", "2", 0.15),
+    ])
+    async def test_answering_keys_wait_the_quiet_time_after_the_first_draw(
+        self, placement: str, key: str, delay: float
+    ):
+        """R5-1a (p01): after a pause, a key 50-150 ms after the draw answered unseen."""
         answers: list[Any] = []
 
         async def handler(text: str) -> None:
             await asyncio.sleep(self.SETTLE * 1.5)  # the work: the user waits
             answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
 
-        with piped_session() as (session, inp):
+        with piped_session(dialog_placement=placement) as (session, inp):
+            counter = KeyCounter(session)
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("clean up" + ENTER)
                 await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(delay)  # the dialog is up, but not read yet
+                mark = counter.count
+                inp.send_text(key)
+                await counter.reaches(mark + 1)
+                assert answers == []
+                assert dialog_open(session)
+                await asyncio.sleep(self.SETTLE * 1.5)  # the user reads it, answers
                 inp.send_text(ENTER)
-                await wait_until(lambda: answers == [True], timeout=self.SETTLE / 2)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_typing_through_a_held_first_draw_doesnt_answer_it(self, placement: str):
+        """R5-1b: the loop held at the first draw (a big body, a blocking task) made
+        the typing that went on meanwhile look like a pause."""
+        answers: list[Any] = []
+        typed = "fix the tests "
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(self.SETTLE * 1.5)  # the user's pause
+            at_own_draw(session, inp, typed, hold=self.SETTLE * 2)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session(dialog_placement=placement) as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await counter.reaches(len("clean up" + ENTER))
+                mark = counter.count
+                await counter.reaches(mark + len(typed), timeout=3)
+                inp.send_text(ENTER)  # the typing goes on
+                await counter.reaches(mark + len(typed) + 1)
+                assert answers == []
+                assert dialog_open(session)
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
+    async def test_a_dialog_under_steady_output_becomes_available(self):
+        """Guard (spec Q4): cursor replies after each print aren't keys."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        async def ticking() -> None:
+            while True:
+                session.add_system("tick")
+                await asyncio.sleep(0.1)
+
+        with create_pipe_input() as inp, create_app_session(input=inp, output=_CprOutput(inp)):
+            session = ThinkingPromptSession()
+
+            async def script(run: asyncio.Task[None]) -> None:
+                ticks = asyncio.ensure_future(ticking())
+                try:
+                    inp.send_text("clean up" + ENTER)
+                    await wait_until(lambda: dialog_rendered(session))
+                    await asyncio.sleep(self.SETTLE * 1.5)
+                    inp.send_text(ENTER)
+                    await wait_until(lambda: answers == [True])
+                finally:
+                    ticks.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await ticks
+
+            await run_with(session, handler, script)
+
+    async def test_a_paste_at_a_settling_dialog_is_dropped_whole(self):
+        """Review Focus 3. Guard: a paste never pressed a button (prompt_toolkit
+        inserts it into the focused buffer, none here); the gate drops it as
+        one key."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(self.SETTLE * 1.5)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(0.05)
+                mark = counter.count
+                inp.send_text("\x1b[200~yes\r\x1b[201~")
+                await counter.reaches(mark + 1)  # one BracketedPaste key
+                assert answers == []
+                assert dialog_open(session)
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
+    async def test_typing_into_a_settling_dialogs_text_area_waits(self):
+        """Review Focus 4."""
+        area = TextArea()
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(self.SETTLE * 1.5)
+            results.append(await session.show_dialog(
+                Dialog("Note", area, [ButtonConfig("OK", result="ok")])
+            ))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                assert session.app.layout.has_focus(area)
+                await asyncio.sleep(0.05)
+                mark = counter.count
+                inp.send_text("abc")
+                await counter.reaches(mark + 3)
+                assert area.text == ""
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text("abc")
+                await wait_until(lambda: area.text == "abc")
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
+    async def test_an_app_binding_waits_at_a_settling_dialog(self):
+        """Review Focus 5: an app's own binding waits too. (An eager binding on
+        a named key outranks the gate: prompt_toolkit ranks Keys.Any bindings
+        below named ones, as an eager binding outranks a dialog's own keys.)"""
+        answers: list[Any] = []
+        fired: list[int] = []
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(self.SETTLE * 1.5)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session() as (session, inp):
+            session.app.key_bindings.add("c-y")(lambda event: fired.append(1))
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(0.05)
+                mark = counter.count
+                inp.send_text("\x19")  # Ctrl+Y
+                await counter.reaches(mark + 1)
+                assert fired == []
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text("\x19")
+                await wait_until(lambda: fired == [1])
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
 
             await run_with(session, handler, script)
 
@@ -3318,7 +3482,7 @@ class TestDialogLifetime:
             (task,) = background
             with pytest.raises(EOFError):
                 await asyncio.wait_for(task, timeout=1)
-            assert session._dialogs._current_dialog is None
+            assert session._dialogs._opening is None
 
     async def test_app_exit_cancels_the_handler_awaiting_a_dialog(self):
         """The app stopping cancels the running query, whatever it awaits:
@@ -3349,7 +3513,7 @@ class TestDialogLifetime:
             assert seen[0] is asyncio.CancelledError
             assert seen[1:] in ([], [1])
             assert not any("[ERROR]" in text for text in transcript_texts(session._display))
-            assert session._dialogs._current_dialog is None
+            assert session._dialogs._opening is None
 
     async def test_app_exit_cancels_the_handler_whose_sub_task_awaits_a_dialog(self):
         """Tool calls run with gather(), each asking for approval: the
@@ -4003,8 +4167,8 @@ class TestFormFields:
     @staticmethod
     def _editing(session: ThinkingPromptSession) -> bool:
         dm = session._dialog_manager
-        dialog = dm._current_dialog if dm else None
-        return dialog is not None and dialog._is_editing()
+        opening = dm._opening if dm else None
+        return opening is not None and opening.dialog._is_editing()
 
     async def test_one_cursor_walks_the_settings_then_the_actions(self):
         results: list[Any] = []
@@ -4939,7 +5103,7 @@ class TestBoxMenuFloatsOnClose:
                 await wait_until(lambda: on_screen(session, "alpha"))
                 assert len(session.app.layout.container.floats) > 1
                 # Escape would only shut the menu: close the form under it.
-                session._dialogs._current_dialog.cancel()
+                session._dialogs._opening.dialog.cancel()
                 await wait_until(lambda: closed == [True])
                 assert len(session.app.layout.container.floats) == 1
                 await wait_until(lambda: not on_screen(session, "alpha"))
