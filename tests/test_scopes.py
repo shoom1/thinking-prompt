@@ -46,15 +46,18 @@ async def test_a_quiet_timer_fires_once_the_quiet_time_passes(monkeypatch):
 
 
 async def test_a_restart_postpones_it(monkeypatch):
-    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.05)
+    """Each restart 0.1 s before the quiet time would end; checked 0.1 s
+    before the last one's end, 0.2 s after the first one's would have."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.2)
     counter = Counter()
     timer = QuietTimer(counter)
     timer.restart()
-    await asyncio.sleep(0.03)
-    timer.restart()
-    await asyncio.sleep(0.03)
+    for _ in range(3):
+        await asyncio.sleep(0.1)
+        timer.restart()
+    await asyncio.sleep(0.1)
     assert counter.fired == 0
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.2)
     assert counter.fired == 1
 
 
@@ -148,15 +151,16 @@ async def test_an_opening_is_available_a_quiet_time_after_its_first_draw(monkeyp
 
 
 async def test_a_key_read_while_it_settles_restarts_the_quiet_time(monkeypatch):
-    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.05)
+    """A key every 0.1 s, each 0.1 s before the quiet time would end: still
+    settling two quiet times after the draw."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.2)
     opening = _opening()
     opening.drawn(itself=True)
-    started = time.monotonic()
-    while time.monotonic() - started < 0.2:  # four quiet times, a key every 10 ms
-        opening.key_read()
-        await asyncio.sleep(0.01)
+    for _ in range(4):
+        await asyncio.sleep(0.1)
         assert opening.state is State.ENTERED
-    await asyncio.sleep(0.15)
+        opening.key_read()
+    await asyncio.sleep(0.3)
     assert opening.state is State.AVAILABLE
 
 
@@ -498,12 +502,15 @@ async def test_a_reentered_prompt_is_available_after_the_quiet_time(monkeypatch)
 
 
 async def test_enter_at_a_reentered_prompt_restarts_its_quiet_time(monkeypatch):
-    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.1)
+    """An Enter every 0.1 s, each 0.1 s before the quiet time would end:
+    still held 0.1 s after the re-entry's quiet time would have ended."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.2)
     prompt = PromptScope()
     prompt.reenter()
-    await asyncio.sleep(0.06)
-    prompt.key_typed(submits=True)
-    await asyncio.sleep(0.06)  # 0.12 after the re-entry: it would be available but for the Enter
+    for _ in range(2):
+        await asyncio.sleep(0.1)
+        prompt.key_typed(submits=True)
+    await asyncio.sleep(0.1)  # 0.3 after the re-entry, 0.1 before the last Enter's quiet time ends
     assert prompt.state is State.ENTERED
     await asyncio.sleep(0.3)
     assert prompt.state is State.AVAILABLE

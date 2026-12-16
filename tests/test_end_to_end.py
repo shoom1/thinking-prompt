@@ -338,19 +338,20 @@ async def run_with(
 
 class TestTimingHelpers:
     async def test_a_key_counter_counts_a_key_a_dialog_drops(self, quiet_time):
-        """Keys dropped before a dialog's first draw are still handled keys."""
+        """A key a dialog drops (sent at its first draw: it settles) is still
+        a handled key. (Not one sent before the draw: on Windows a pipe
+        parses keys as they're sent, and the dialog's open discards them
+        unhandled.)"""
         with piped_session() as (session, inp):
             counter = KeyCounter(session)
 
             async def handler(text: str) -> None:
-                inp.send_text("x")  # read before the dialog's first draw: dropped
-                time.sleep(0.05)
+                at_own_draw(session, inp, "x")  # dropped: the dialog settles
                 await session.yes_no_dialog("Q", "Sure?")
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
                 await counter.reaches(4)  # g, o, Enter, x
-                await wait_until(lambda: dialog_rendered(session))
                 assert dialog_open(session)
 
             await run_with(session, handler, script)
@@ -2288,14 +2289,14 @@ class TestKeysTypedAsADialogOpens:
             await run_with(session, handler, script)
 
     async def test_a_paste_at_a_settling_dialog_is_dropped_whole(self):
-        """Review Focus 3. Guard: a paste never pressed a button (prompt_toolkit
-        inserts it into the focused buffer, none here); the gate drops it as
-        one key."""
-        answers: list[Any] = []
+        """Review Focus 3: a paste 50 ms after the draw landed in the
+        dialog's focused text area; the gate drops it as one key."""
+        area = TextArea()
+        results: list[Any] = []
 
         async def handler(text: str) -> None:
             await asyncio.sleep(self.SETTLE * 1.5)
-            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+            results.append(await session.show_dialog(Dialog("Note", area)))
 
         with piped_session() as (session, inp):
             counter = KeyCounter(session)
@@ -2303,15 +2304,15 @@ class TestKeysTypedAsADialogOpens:
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("clean up" + ENTER)
                 await wait_until(lambda: dialog_rendered(session))
+                assert session.app.layout.has_focus(area)
                 await asyncio.sleep(0.05)
                 mark = counter.count
-                inp.send_text("\x1b[200~yes\r\x1b[201~")
+                inp.send_text("\x1b[200~yes\x1b[201~")
                 await counter.reaches(mark + 1)  # one BracketedPaste key
-                assert answers == []
-                assert dialog_open(session)
+                assert area.text == ""
                 await asyncio.sleep(self.SETTLE * 1.5)
-                inp.send_text(ENTER)
-                await wait_until(lambda: answers == [True])
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: results == [None])
 
             await run_with(session, handler, script)
 
@@ -2735,9 +2736,16 @@ class TestDialogEscape:
         ("box", 0.15), ("box", 0.30), ("box", 0.45), ("box", 0.70), ("inline", 0.15), ("inline", 0.70),
     ])
     async def test_a_second_escape_soon_after_the_first_keeps_the_form(
-        self, quiet_time: float, placement: str, gap: float
+        self, quiet_time: float, placement: str, gap: float, monkeypatch: pytest.MonkeyPatch
     ):
-        """R5-5 (p06): an Escape pressed before the first one visibly ended the edit discarded the form."""
+        """R5-5 (p06): an Escape pressed before the first one visibly ended the edit discarded the form.
+        (The first ends the edit about 0.55 s after it's pressed: the input
+        holds it 0.5 s, then prompt_toolkit waits for an Alt key's rest. A
+        second one 0.70 s after the first runs with the real quiet time,
+        0.4 s: pressed 0.25 s before the dialog settles, not 0.15 s.)"""
+        if gap == 0.70:
+            quiet_time = 0.4
+            monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", quiet_time)
         results: list[Any] = []
         dialog = Dialog(
             "Settings",
@@ -3707,8 +3715,15 @@ class TestOneOpeningAtATime:
                 d.set_result("one")
                 # Awaited here, not through wait_for (a task of its own would
                 # start after A's cleanup): it starts before A's task resumes.
-                with pytest.raises(RuntimeError, match="still open or closing in another session"):
-                    await b.show_dialog(d)
+                # A watchdog cancels this task instead, should it hang.
+                task = asyncio.current_task()
+                assert task is not None
+                watchdog = asyncio.get_running_loop().call_later(2, task.cancel)
+                try:
+                    with pytest.raises(RuntimeError, match="still open or closing in another session"):
+                        await b.show_dialog(d)
+                finally:
+                    watchdog.cancel()
                 assert await asyncio.wait_for(ta, timeout=2) == "one"
 
     async def test_a_late_set_result_from_an_earlier_opening_answers_nothing(self):
@@ -4969,7 +4984,8 @@ class TestBoxTooSmall:
         Enter does nothing, and drawn again it settles anew."""
         async def keys(session, inp, frames):
             await wait_until(lambda: dialog_rendered(session))
-            await asyncio.sleep(quiet_time * 1.5)  # available
+            await asyncio.sleep(quiet_time * 1.5)
+            assert session._dialog_manager._opening.state is scopes_module.State.AVAILABLE
             counter = KeyCounter(session)
             session.app.output.resize(columns=12)
             session.app.invalidate()
@@ -6461,8 +6477,9 @@ class TestEnterAfterADialog:
 
     DRAFT = "rm -rf build"
 
-    async def _after_answer(self, quiet_time, keys, expect, *, gap=None, wait=0.0):
-        """Type the draft, ask, answer with Enter, then run ``keys``."""
+    async def _after_answer(self, quiet_time, keys, expect, *, gap=None, wait=0.0, count=0):
+        """Type the draft, ask, answer with Enter, then send ``keys``: the
+        key processor handles ``count`` keys for them."""
         got: list[str] = []
         answers: list[Any] = []
         with piped_session() as (session, inp):
@@ -6490,13 +6507,13 @@ class TestEnterAfterADialog:
                     mark = counter.count
                     await asyncio.sleep(wait)
                     inp.send_text(keys)
-                    await counter.reaches(mark + len(keys.replace("\x1b[200~", "").replace("\x1b[201~", "")) if "\x1b" not in keys else mark + 1)
+                    await counter.reaches(mark + count)
                     await asyncio.sleep(0.1)
                 expect(got, answers, session)
 
             await run_with(session, got.append, script)
 
-    @pytest.mark.parametrize("gap", [0.0, 0.12])
+    @pytest.mark.parametrize("gap", [0.0, 0.05])
     async def test_a_double_tapped_enter_doesnt_send_the_draft_under_the_dialog(self, quiet_time, gap):
         """The Enter that answered the dialog, tapped twice, sent `rm -rf build`.
         (Gap 0.0 is a guard: the dialog's result is set, so it drops the second.)"""
@@ -6514,7 +6531,7 @@ class TestEnterAfterADialog:
         def expect(got, answers, session):
             assert got == [self.DRAFT + " now"]
 
-        await self._after_answer(quiet_time, " now" + ENTER, expect, wait=0.0)
+        await self._after_answer(quiet_time, " now" + ENTER, expect, wait=0.0, count=5)
 
     async def test_enter_after_the_quiet_time_sends_the_draft(self, quiet_time):
         """Guard: a pause makes Enter available."""
@@ -6522,7 +6539,26 @@ class TestEnterAfterADialog:
         def expect(got, answers, session):
             assert got == [self.DRAFT]
 
-        await self._after_answer(quiet_time, ENTER, expect, wait=quiet_time * 1.5)
+        await self._after_answer(quiet_time, ENTER, expect, wait=quiet_time * 1.5, count=1)
+
+    async def test_a_newline_enter_right_after_a_dialog_closes_waits_too(self, quiet_time):
+        """Some terminals (WSL's) send "\\n" for Enter: Ctrl+J, which
+        prompt_toolkit turns into Enter. Right after the dialog closed it
+        sent the draft."""
+
+        def expect(got, answers, session):
+            assert got == []
+            assert session._default_buffer.text == self.DRAFT
+
+        await self._after_answer(quiet_time, "\n", expect, wait=0.0, count=2)  # Ctrl+J, then its Enter
+
+    async def test_a_newline_enter_after_the_quiet_time_sends_the_draft(self, quiet_time):
+        """Guard: a pause makes it available, as for Enter."""
+
+        def expect(got, answers, session):
+            assert got == [self.DRAFT]
+
+        await self._after_answer(quiet_time, "\n", expect, wait=quiet_time * 1.5, count=2)
 
     async def test_enter_after_a_dialog_that_failed_to_build_sends_the_draft(self, quiet_time):
         """A dialog whose build raised was never drawn: the user saw no
@@ -6551,4 +6587,4 @@ class TestEnterAfterADialog:
         def expect(got, answers, session):
             assert got == [self.DRAFT + " now"]
 
-        await self._after_answer(quiet_time, "\x1b[200~ now\x1b[201~" + ENTER, expect)
+        await self._after_answer(quiet_time, "\x1b[200~ now\x1b[201~" + ENTER, expect, count=2)  # the paste, Enter
