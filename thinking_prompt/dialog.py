@@ -158,8 +158,8 @@ class ButtonConfig:
             raise TypeError(
                 "ButtonConfig handler must be a regular function, not async: "
                 "start async work from it (e.g. asyncio.ensure_future(...)) "
-                "and call dialog.set_result(...) when it's done (a new Dialog "
-                "each show: it answers whichever show is open)."
+                "and call dialog.set_result(...) when it's done (once the "
+                "dialog has closed, that answers nothing)."
             )
 
 
@@ -188,12 +188,13 @@ class Dialog:
 
     Nobody answers a dialog they haven't seen: it takes no keys until it
     has been drawn (while a "too small" notice stands in for it, only
-    Escape, if escapable, and Ctrl+C). After its first draw and after a
-    field edit ends, it ignores the keys that answer it (Enter, Space,
-    Escape, letters, digits, a paste) until 0.4 s pass with no key; the
-    arrows, Home/End, PgUp/PgDn and Tab move meanwhile. Ctrl+C always
-    works. Escape read with an arrow (Alt+arrow) is ignored; Escape with
-    a letter closes the dialog. Two-key bindings work in a dialog.
+    Escape, if escapable, and Ctrl+C). After its first draw, after a field
+    edit ends, and after it's drawn again following a notice, it ignores
+    the keys that answer it (Enter, Space, Escape, letters, digits, a
+    paste) until 0.4 s pass with no key; the arrows, Home/End, PgUp/PgDn,
+    Tab and Shift+Tab move meanwhile. Ctrl+C always works. Escape read
+    with an arrow (Alt+arrow) is ignored; Escape with a letter closes the
+    dialog. Two-key bindings work once it has settled.
 
     The class attributes are the only defaults: constructor arguments
     override them per instance, subclasses override them as class attributes.
@@ -984,11 +985,13 @@ class DialogManager:
                 if any(b.handler is binding.handler for b in app_kb.bindings):
                     app_kb.remove(binding.handler)
                 _add_again(app_kb, binding)
-            # The session's key gate comes after them, and after the other
-            # Keys.Any bindings: of two eager bindings ranked alike the
-            # later wins. As an eager binding it outranks every non-eager
-            # one; an eager binding on a named key still outranks it
-            # (prompt_toolkit ranks Keys.Any bindings below named ones).
+            # The session's key gate comes after them, last within
+            # app.key_bindings: of two eager bindings ranked alike the
+            # later wins. Eager, it outranks every non-eager binding and
+            # the app's other Keys.Any bindings; an eager binding on a
+            # named key still outranks it (prompt_toolkit ranks Keys.Any
+            # bindings below named ones), and so does a focused widget's
+            # eager Keys.Any binding (its bindings come after the app's).
             gate = self._session._gate_handler
             found = next((b for b in app_kb.bindings if b.handler is gate), None)
             if found is not None:
@@ -1013,8 +1016,9 @@ class DialogManager:
     def _drawn_as_itself(self) -> bool:
         """Whether the last render drew the open dialog itself: at least one
         of its focusable windows. Neither a box's "Terminal too small"
-        notice nor prompt_toolkit's "Window too small", drawn in place of
-        an inline dialog with no room, draws them."""
+        notice nor prompt_toolkit's "Window too small" draws them: with no
+        room for an inline dialog, the latter replaces the layout that
+        holds it, not just the dialog."""
         if self._box.view is not None:
             container = to_container(self._box.view.widget)
         elif self._inline.view is not None:

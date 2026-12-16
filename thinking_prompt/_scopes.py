@@ -196,8 +196,9 @@ class Opening(Scope):
         starts the quiet time. A render that drew something else in its
         place (a box's "Terminal too small" notice, prompt_toolkit's "Window
         too small") isn't its draw: the notice's time is kept, from its
-        first render on, and a dialog drawn before drops back to settling,
-        until it's drawn as itself again."""
+        first render on, and a dialog drawn before drops back to not shown
+        (only Escape gets through); it settles anew at its next draw as
+        itself."""
         if not self.is_open:
             return
         if itself:
@@ -247,7 +248,6 @@ class Opening(Scope):
         future's callbacks wait for the next turn."""
         if self.is_open and not self.future.done():
             self.future.set_result(value)
-            # Now: the done-callbacks run a loop turn later, after a second key in the same read.
             self._result_set(self.future)
 
     def exit(self) -> None:
@@ -310,11 +310,13 @@ class PromptScope(Scope):
 
 class KeyGate:
     """Whether the key being read is dropped: the filter of the session's
-    eager Keys.Any binding. Each show re-adds that binding last, after the
-    other Keys.Any bindings; eager, it outranks every non-eager binding,
-    but an eager binding on a named key still outranks it (prompt_toolkit
-    ranks Keys.Any bindings below named ones). Each key is decided once,
-    as the first key of a sequence, from the scope on top of the screen."""
+    eager Keys.Any binding. Each show re-adds that binding last within
+    app.key_bindings: eager, it outranks every non-eager binding and the
+    app's other Keys.Any bindings. An eager binding on a named key still
+    outranks it (prompt_toolkit ranks Keys.Any bindings below named ones),
+    and so does a focused widget's eager Keys.Any binding (the focused
+    widget's bindings come after the app's). Each key is decided once, as
+    the first key of a sequence, from the scope on top of the screen."""
 
     def __init__(
         self,
@@ -436,9 +438,10 @@ class KeyGate:
             return True
         if not opening.shown:
             # G3: not drawn as itself. Not drawn yet, every key is typing
-            # going on; under a notice, a key answers what isn't on screen.
-            # Only Escape, which the notice says cancels, gets through:
-            # pressed since the notice was drawn, on a dialog that takes it.
+            # going on; under a notice (a box's "Terminal too small", or
+            # prompt_toolkit's "Window too small"), a key answers what isn't
+            # on screen. Only Escape gets through: pressed since the notice
+            # was drawn, on a dialog that takes it.
             return not (
                 head.key == Keys.Escape
                 and opening.dialog.escapable

@@ -548,13 +548,12 @@ result = await session.show_dialog(Dialog(
 
 A button either returns a fixed `result` or runs a `handler`, which decides
 what happens: `set_result(...)` or `cancel()` closes the dialog, and doing
-nothing keeps it open (while input is invalid, say). `set_result()`
-answers the show that's open when it's called, so if a button starts work
-that can finish after the dialog closed, make a new `Dialog` each time.
-For a form, give the dialog `fields` and read what they hold with
-`dialog.values`; for other content, pass any prompt_toolkit container as
-`body`, or subclass `Dialog` and override `build_body()` /
-`get_buttons()`:
+nothing keeps it open (while input is invalid, say). Work a button starts
+that calls `set_result()` after the dialog has closed answers nothing, even
+if the same `Dialog` is shown again by then. For a form, give the dialog
+`fields` and read what they hold with `dialog.values`; for other content,
+pass any prompt_toolkit container as `body`, or subclass `Dialog` and
+override `build_body()` / `get_buttons()`:
 
 ```python
 from thinking_prompt import ButtonConfig, Dialog, TextField
@@ -582,25 +581,28 @@ Escape closes any dialog and returns `None` (or the dialog's
 subclass.
 
 A dialog takes no keys until it has been drawn. While a "Terminal too
-small" notice stands in for it, it takes only Escape (if it's escapable)
-and Ctrl+C.
+small" notice stands in for it (or prompt_toolkit's own "Window too small",
+which a dialog with no room can show instead), it takes only Escape (if
+it's escapable) and Ctrl+C.
 
 After its first draw, after a field edit ends, and after it's drawn again
 following a notice, a dialog ignores the keys that answer it (Enter, Space,
 Escape, letters, digits, a paste) until 0.4 s pass with no key. The arrows,
-Home/End, PgUp/PgDn and Tab move meanwhile, and they count as keys for the
-0.4 s. Ctrl+C always works. So a sentence typed on as an approval opens, or
-an Enter pressed twice, can't answer it. An Escape read together with an
-arrow (Alt+arrow) is ignored; Escape with a letter closes the dialog. After
-a dialog closes, Enter at the prompt does nothing until the user types a key
-or 0.4 s pass with no key: what they type meanwhile is kept, and Enter then
-sends the whole line.
+Home/End, PgUp/PgDn, Tab and Shift+Tab move meanwhile, and they count as
+keys for the 0.4 s. Ctrl+C always works. So a sentence typed on as an
+approval opens, or an Enter pressed twice, can't answer it. An Escape read
+together with an arrow (Alt+arrow) is ignored; Escape with a letter closes
+the dialog. After a dialog closes, Enter at the prompt does nothing until
+the user types a key or 0.4 s pass with no key: what they type meanwhile is
+kept, and Enter then sends the whole line.
 
-Two-key bindings (Ctrl+X Ctrl+K) work while a dialog is open. A key binding
-you add with `eager=True` outranks a dialog's keys, also while it settles.
-A `Dialog` shows in one place at a time: showing one whose last show hasn't
-finished closing raises `RuntimeError`. A headless test that types at a
-dialog waits for it to be drawn, then 0.4 s, before keys that answer it.
+Two-key bindings (Ctrl+X Ctrl+K) work in a dialog once it has settled;
+before that, their first key is ignored like any key that answers it. A key
+binding you add with `eager=True` outranks a dialog's keys, also while it
+settles. A `Dialog` shows in one place at a time: showing one whose last
+show hasn't finished closing raises `RuntimeError`. A headless test that
+types at a dialog waits for it to be drawn, then 0.4 s, before keys that
+answer it.
 
 A `Dialog` needs something to take keyboard focus: a button, a field, or
 a focusable body (a `TextArea`, say). Otherwise `show_dialog()` raises

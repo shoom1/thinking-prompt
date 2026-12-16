@@ -922,10 +922,12 @@ class ThinkingPromptSession:
         # the keys that reach it. Among the app's own bindings, so it's
         # found before a dialog's first draw too, when its windows aren't
         # linked to their parents yet; eager, so it outranks every
-        # non-eager binding of the keys it drops (each show puts it after
-        # the other Keys.Any bindings; an eager binding on a named key
-        # still outranks it). The filter reads the gate when asked: the
-        # gate is made with the app, after these bindings.
+        # non-eager binding of the keys it drops. Each show puts it last
+        # within app.key_bindings, so it outranks the app's other Keys.Any
+        # bindings too; an eager binding on a named key, or a focused
+        # widget's eager Keys.Any binding, still outranks it. The filter
+        # reads the gate when asked: the gate is made with the app, after
+        # these bindings.
         @kb.add(Keys.Any, filter=Condition(lambda: self._gate.drops()), eager=True)
         def gate(event: KeyPressEvent) -> None:
             """A key the gate drops: nothing happens."""
