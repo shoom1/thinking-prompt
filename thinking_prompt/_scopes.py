@@ -33,6 +33,15 @@ S = TypeVar("S", bound="Scope")
 # types on would take a Space or Enter).
 _SETTLE_SECONDS = 0.4
 
+# The clock's tick. A key the input held is judged pressed ttimeoutlen
+# before it's delivered: the input's wait before it lets the key go. But
+# asyncio runs a timer up to a tick early, so that wait can end a tick
+# short. On Windows with Python 3.10-3.12 the tick is 15.625 ms
+# (GetTickCount64): an Escape read with the dialog's draw was judged
+# pressed before it, and dropped. A held key's press time allows for one
+# tick: the clock's own resolution, not a timing setting.
+_CLOCK_TICK = time.get_clock_info("monotonic").resolution
+
 # Keys a dialog lets through while it settles: Ctrl+C stops the query (and the
 # dialog with it), the rest aren't typing.
 _PASSED_KEYS = frozenset({
@@ -203,7 +212,7 @@ class Opening(Scope):
 
     def follow_edit(self) -> None:
         """Follow its dialog's field edit (on top, the key gate lets its
-        keys through): after each key, after each draw, and as the gate
+        keys through): after each key, after each draw, and before the gate
         decides a key. Once the edit ends, it settles again. An Escape ends
         an edit when prompt_toolkit's wait for an Alt key's rest is over,
         with no after_key_press: the draw that shows the edit gone notices
@@ -278,6 +287,14 @@ class KeyGate:
         head = processor.key_buffer[0]
         if self._decided is not None and self._decided[0] is head:
             return self._decided[1]
+        top = self._top()
+        if isinstance(top, Opening):
+            # Before the read time is taken: a key read before the draw that
+            # shows an edit gone (an Escape ended it on the wait for an Alt
+            # key's rest) finds the edit ended, and is judged against the
+            # settling that end starts, not an availability set after it
+            # was read (at once, under a quiet time of 0).
+            top.follow_edit()
         drop = self._decide(head, self._tail(head, processor), time.monotonic())
         self._decided = (head, drop)
         return drop
@@ -334,8 +351,9 @@ class KeyGate:
             return True
         if head.key in _PASSED_KEYS:  # G1: Ctrl+C, and what isn't typing
             return False
-        # G4: when it was pressed. A key the input held came ttimeoutlen late.
-        pressed = now - self._app.ttimeoutlen if self._held(head) else now
+        # G4: when it was pressed. A key the input held came ttimeoutlen
+        # late, give or take the clock's tick (_CLOCK_TICK).
+        pressed = now - self._app.ttimeoutlen + _CLOCK_TICK if self._held(head) else now
         top = self._top()
         drop = False
         if isinstance(top, Opening):
@@ -356,7 +374,6 @@ class KeyGate:
                 and opening.notice_since is not None
                 and pressed >= opening.notice_since
             )
-        opening.follow_edit()
         if opening.editing:
             # A field edit is on top: its keys are its own (Escape ends it).
             return False

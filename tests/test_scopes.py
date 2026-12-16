@@ -3,6 +3,7 @@ dialog's opening."""
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
 from collections import deque
 from types import SimpleNamespace
@@ -358,3 +359,59 @@ def test_unwatch_gives_the_input_back_its_own_flush_keys():
     gate.unwatch(inp)  # type: ignore[arg-type]
     assert vars(inp)["flush_keys"] is own
     assert not gate._held(esc)
+
+
+def _clock(start: float = 1000.0) -> SimpleNamespace:
+    """A stand-in for _scopes' time module: each read of the clock is 1 ms
+    later than the one before."""
+    ticks = itertools.count(start, 0.001)
+    return SimpleNamespace(monotonic=lambda: next(ticks))
+
+
+@pytest.mark.parametrize("quiet", [0.0, 0.3], ids=["the suite's quiet time", "a real one"])
+async def test_the_key_that_finds_an_edit_ended_is_judged_after_that_end(monkeypatch, quiet):
+    """An Escape ends an edit when prompt_toolkit's wait for an Alt key's
+    rest is over; a key read before the draw that shows the edit gone finds
+    it ended. Judged against the settling that end starts, a Down moves,
+    whatever the quiet time: under the suite's 0, judged against an
+    availability set during its own decision, it was dropped."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", quiet)
+    monkeypatch.setattr(_scopes, "time", _clock())
+    dialog = Dialog("T", "B", [ButtonConfig("OK")])
+    opening = Opening(dialog, None, asyncio.get_running_loop())
+    opening.shown = True
+    opening.state = State.AVAILABLE
+    opening.available_since = 999.0
+    opening.editing = True  # an edit was on top...
+    monkeypatch.setattr(dialog, "_is_editing", lambda: False)  # ...and has just ended
+    processor = SimpleNamespace(key_buffer=[KeyPress(Keys.Down)], input_queue=deque())
+    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
+    gate = KeyGate(app, lambda: opening)  # type: ignore[arg-type]
+    try:
+        assert gate.drops() is False
+        assert not opening.editing
+        assert opening.state is (State.AVAILABLE if quiet == 0 else State.ENTERED)
+    finally:
+        opening.exit()
+
+
+async def test_a_held_keys_press_time_allows_for_the_clocks_tick(monkeypatch):
+    """Windows, Python 3.10-3.12: the monotonic clock ticks every 15.625 ms,
+    and asyncio runs a timer up to a tick early, so the input's ttimeoutlen
+    wait can end a tick before ttimeoutlen has passed since the read. A
+    lone Escape read as the dialog became available, released 10 ms early,
+    was judged pressed before it."""
+    monkeypatch.setattr(_scopes, "_CLOCK_TICK", 0.015625)
+    monkeypatch.setattr(_scopes, "time", SimpleNamespace(monotonic=lambda: 1000.0 + 0.5 - 0.010))
+    esc = KeyPress(Keys.Escape)
+    processor = SimpleNamespace(key_buffer=[esc], input_queue=deque())
+    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
+    opening = Opening(Dialog("T", "B", [ButtonConfig("OK")]), None, asyncio.get_running_loop())
+    opening.shown = True
+    opening.state = State.AVAILABLE
+    opening.available_since = 1000.0
+    gate = KeyGate(app, lambda: opening)  # type: ignore[arg-type]
+    held = _HoldingInput(esc)
+    gate.watch(held)  # type: ignore[arg-type]
+    held.flush_keys()
+    assert gate.drops() is False
