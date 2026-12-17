@@ -58,7 +58,7 @@ from prompt_toolkit.layout.containers import is_container
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Label
 
-from ._scopes import _ALT_KEYS, Opening, call_in, chain, innermost_opening_of
+from ._scopes import _ALT_KEYS, Opening, State, call_in, chain, innermost_opening_of
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .dialog_box import BoxPresenter
 from .dialog_inline import InlinePresenter, InlineView
@@ -472,14 +472,20 @@ class Dialog:
         and return a value. It answers the show that's open when it's
         called (none: it does nothing), except from work an earlier show
         of this dialog started (a button handler and the tasks it
-        starts): that answers nothing, so a check that finishes after
-        the dialog closed can't answer its next show.
+        starts): that answers nothing (logged at debug level), so a
+        check that finishes after the dialog closed can't answer its
+        next show.
 
         Args:
             value: The value to return from show_dialog().
         """
         earlier = innermost_opening_of(self)
         if earlier is not None and earlier is not self._opening:
+            logger.debug(
+                "Dialog %r: set_result() from work an earlier show of it "
+                "started answers nothing",
+                self.title,
+            )
             return
         if self._opening is not None:
             self._opening.answer(value)
@@ -1131,10 +1137,12 @@ class DialogManager:
                 "it to close before showing another one (tasks that may "
                 "ask at the same moment can share an asyncio.Lock)."
             )
-        if dialog._opening is not None:
+        if dialog._opening is not None and dialog._opening.state is not State.EXITED:
             # Its result belongs to one opening, until that has exited: shown
             # twice (on two sessions, or while the last is closing), an
-            # answer to one would reach the other.
+            # answer to one would reach the other. One that has exited is
+            # none: a copy.copy() of the dialog taken while it was open
+            # keeps it.
             raise RuntimeError(
                 "This dialog is still open or closing in another session: "
                 "one opening at a time. Wait for its show_dialog() to "

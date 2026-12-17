@@ -18,6 +18,7 @@ from prompt_toolkit.layout import HSplit, Window
 from prompt_toolkit.widgets import Label
 
 from tests.helpers import open_on
+from thinking_prompt._scopes import call_in
 from thinking_prompt.dialog import (
     ButtonConfig,
     Dialog,
@@ -449,6 +450,27 @@ class TestDialogEdgeCases:
             assert future.result() == "first"
         finally:
             loop.close()
+
+    async def test_a_set_result_from_an_earlier_shows_work_says_why_it_answers_nothing(self, caplog):
+        """Review 6 finding 8a: a set_result() from work an earlier show
+        started answered nothing without a word; a debug line names the
+        dialog and says why."""
+        import logging
+
+        dialog = Dialog("Deploy", "Sure?", [ButtonConfig("OK", result=True)])
+        loop = asyncio.get_running_loop()
+        open_on(dialog, loop)
+        earlier = dialog._opening
+        assert earlier is not None
+        earlier.exit()
+        current = open_on(dialog, loop)  # shown again
+        with caplog.at_level(logging.DEBUG, logger="thinking_prompt"):
+            call_in(earlier, lambda: dialog.set_result("late"))
+        assert not current.done()
+        [record] = [r for r in caplog.records if r.name == "thinking_prompt.dialog"]
+        assert record.levelno == logging.DEBUG
+        assert "'Deploy'" in record.getMessage()
+        assert "work an earlier show of it started" in record.getMessage()
 
 
 class TestDialog:

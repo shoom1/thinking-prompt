@@ -8,6 +8,7 @@ together (e.g. several keys arriving in one read). These tests run
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import threading
 import time
@@ -4073,6 +4074,25 @@ class TestOneOpeningAtATime:
                 assert results == [None, None]
 
             await run_with(session, handler, script)
+
+    async def test_a_copy_taken_while_it_was_open_shows_once_it_has_closed(self):
+        """Review 6 finding 8c (p10_copy): a copy.copy() of an open dialog
+        (a variant for the next step, made in its handler) kept its show,
+        and showing the copy once that had ended raised "still open or
+        closing in another session"."""
+        dialog = Dialog("Step 1", "Go on?", [ButtonConfig("Yes", result=True), ButtonConfig("No", result=False)])
+        with piped_session() as (session, inp):
+            async with session:
+                shown = asyncio.ensure_future(session.show_dialog(dialog))
+                await wait_until(lambda: dialog_rendered(session))
+                step2 = copy.copy(dialog)
+                step2.title = "Step 2"
+                inp.send_text(ENTER)
+                assert await asyncio.wait_for(shown, timeout=2) is True
+                shown = asyncio.ensure_future(session.show_dialog(step2))
+                await wait_until(lambda: dialog_rendered(session) or shown.done())
+                inp.send_text(RIGHT + ENTER)  # No
+                assert await asyncio.wait_for(shown, timeout=2) is False
 
 
 class TestADialogShownAgainInTheBlockItsButtonStarted:
