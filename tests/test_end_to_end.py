@@ -2583,6 +2583,89 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
+    async def _fill_at_a_normal_pace(
+        self, dialog: Dialog, keys: list[str], *, then: str = ""
+    ) -> dict[str, Any]:
+        """Once ``dialog`` is available, send ``keys`` 0.1 s apart, then
+        after a pause (the user looks at the form) ``then``, if any; return
+        its values once they're read. The dialog is left open by them (and
+        then cancelled)."""
+        results: list[Any] = []
+        values: dict[str, Any] = {}
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
+                await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)  # the user reads it
+                mark = counter.count
+                for key in keys:
+                    inp.send_text(key)
+                    await asyncio.sleep(0.1)
+                sent = len(keys)
+                if then:
+                    await asyncio.sleep(self.SETTLE * 1.5)
+                    inp.send_text(then)
+                    sent += 1
+                await counter.reaches(mark + sent)
+                assert opening.is_open
+                assert results == []
+                values.update(dialog.values)
+                dialog.cancel()
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+        return values
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_two_text_fields_filled_at_a_normal_pace(self, placement: str):
+        """Review 6 finding 1: once an edit ended the dialog settled again,
+        and each key restarted the wait: the second field's Enter was
+        dropped, its typing too. Only an Escape waits after an edit ends."""
+        ran: list[str] = []
+        dialog = Dialog(
+            "Name it",
+            fields=[TextField("name", "Name", default="old"), TextField("other", "Other", default="keep")],
+            buttons=[ButtonConfig("OK", handler=lambda: ran.append("OK")), ButtonConfig("Cancel")],
+            placement=placement,
+        )
+        keys = [ENTER, *"alice", ENTER, DOWN, ENTER, *"bob", ENTER]
+        values = await self._fill_at_a_normal_pace(dialog, keys)
+        assert values == {"name": "oldalice", "other": "keepbob"}
+        assert ran == []
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_two_dropdowns_filled_at_a_normal_pace(self, placement: str):
+        """Review 6 finding 1 (gate/repro.sh dropdowns): the second menu's
+        Enter was dropped, the Down meant for its menu walked on to Deploy,
+        and the Enter that would keep the size ran Deploy with a size never
+        chosen."""
+        ran: list[dict[str, Any]] = []
+        dialog = Dialog(
+            "Deploy",
+            fields=[
+                DropdownField("region", "Region", options=["us", "eu", "ap"], default="us"),
+                DropdownField("size", "Size", options=["small", "medium", "large"], default="small"),
+            ],
+            placement=placement,
+        )
+        dialog.buttons = [
+            ButtonConfig("Deploy", handler=lambda: ran.append(dict(dialog.values))),
+            ButtonConfig("Cancel"),
+        ]
+        # Region: open, eu, keep. Size: open, medium; after a look, keep.
+        keys = [ENTER, DOWN, ENTER, DOWN, ENTER, DOWN]
+        values = await self._fill_at_a_normal_pace(dialog, keys, then=ENTER)
+        assert ran == []
+        assert values == {"region": "eu", "size": "medium"}
+
     async def test_ctrl_c_still_stops_the_query(self):
         ended: list[str] = []
 
@@ -2865,10 +2948,19 @@ class TestDialogEscape:
         edit gone, it closes the form."""
         assert not await self._escape_in_an_edit_then(placement, quiet_time, [(0.8, ESCAPE)])
 
-    async def test_an_enter_soon_after_an_edit_ends_doesnt_reopen_it(self, quiet_time: float):
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_escape_down_escape_soon_after_an_edit_keeps_the_form(self, monkeypatch, placement: str):
+        """Guard: the wait for a second Escape is fixed from the edit's end:
+        a moving key between the two doesn't end it. (The real quiet time,
+        0.4 s: the Down comes 0.1 s after the edit ends, the second Escape
+        0.15 s before the wait does.)"""
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", 0.4)
+        assert await self._escape_in_an_edit_then(placement, 0.4, [(0.2, DOWN), (0.1, ESCAPE)])
+
+    async def test_an_enter_soon_after_an_edit_ends_edits_again(self, quiet_time: float):
         """An edit kept with Enter, then Enter again at once (one too many):
-        the dialog settles again once the edit ends, so it doesn't start the
-        edit over."""
+        after an edit ends only an Escape waits; the Enter edits the field
+        again, from the value kept. It answers nothing."""
         results: list[Any] = []
         dialog = Dialog(
             "Settings",
@@ -2893,18 +2985,21 @@ class TestDialogEscape:
                 mark = counter.count
                 inp.send_text(ENTER)  # at once
                 await counter.reaches(mark + 1)
-                assert not dialog._is_editing()
+                assert dialog._is_editing()
                 assert dialog.values["n"] == "bob"
                 assert dialog_open(session)
+                assert results == []
 
             await run_with(session, handler, script)
 
-    async def test_an_enter_read_with_the_escape_that_ends_an_edit_doesnt_reopen_it(
+    async def test_an_enter_read_with_the_escape_that_ends_an_edit_edits_again(
         self, quiet_time: float
     ):
         """Typed while the terminal holds the Escape, an Enter comes with
-        it, and the two are read at once: the Escape ends the edit, then
-        the Enter is decided, before any draw shows the edit gone."""
+        it, and the two are read at once: the Escape ends the edit (its
+        typing dropped), then the Enter is decided, before any draw shows
+        the edit gone. Only an Escape waits after an edit ends: the Enter
+        edits the field again, from the value before."""
         results: list[Any] = []
         dialog = Dialog(
             "Settings",
@@ -2930,9 +3025,10 @@ class TestDialogEscape:
                 inp.send_text(ESCAPE + ENTER)
                 await counter.reaches(mark + 2)
                 await wait_until(lambda: not session.app.key_processor.key_buffer)
-                assert not dialog._is_editing()
+                assert dialog._is_editing()
                 assert dialog.values["n"] == "ann"
                 assert dialog_open(session)
+                assert results == []
 
             await run_with(session, handler, script)
 

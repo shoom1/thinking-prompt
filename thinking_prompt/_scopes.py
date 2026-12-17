@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import enum
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -156,10 +157,10 @@ class Opening(Scope):
     """One show_dialog(). Entered when it claims the slot; available once
     it has been drawn as itself and the quiet time has then passed with no
     key read, and entered again when a notice is drawn in its place (the
-    terminal shrank) or a field edit in it ends; unavailable once its
-    result is set (a button, Escape, set_result(), EOFError, a cancel);
-    exited when the manager frees its slot, before the dialog is taken
-    down."""
+    terminal shrank); unavailable once its result is set (a button,
+    Escape, set_result(), EOFError, a cancel); exited when the manager
+    frees its slot, before the dialog is taken down. For the quiet time
+    after a field edit in it ends, an Escape waits (escape_waits)."""
 
     def __init__(
         self,
@@ -177,8 +178,10 @@ class Opening(Scope):
         self.ever_shown = False
         # A notice stands in for it: the last render drew one in its place.
         self.notice_shown = False
-        # A field edit in it is on top (follow_edit).
+        # A field edit in it is on top (follow_edit); when the last one
+        # ended (None: none has).
         self.editing = False
+        self.edit_ended_at: float | None = None
 
     def drawn(self, itself: bool) -> None:
         """After each render while it's open. Its first draw as itself
@@ -210,22 +213,33 @@ class Opening(Scope):
     def follow_edit(self) -> None:
         """Follow its dialog's field edit (on top, the key gate lets its
         keys through): after each key, after each draw, and before the gate
-        decides a key. Once the edit ends, it settles again. An Escape ends
-        an edit when prompt_toolkit's wait for an Alt key's rest is over,
-        with no after_key_press: the draw that shows the edit gone notices
-        it, or a key read before that draw (read with the Escape)."""
+        decides a key. An Escape ends an edit when prompt_toolkit's wait
+        for an Alt key's rest is over, with no after_key_press: the draw
+        that shows the edit gone notices it, or a key read before that draw
+        (read with the Escape)."""
         editing = self.dialog._is_editing()
         if self.editing and not editing:
             self.edit_ended()
         self.editing = editing
 
     def edit_ended(self) -> None:
-        """A field edit in it has ended (Enter kept it, Escape dropped it):
-        it settles again. A key pressed meanwhile, a second Escape, an
-        Enter too many, answered what wasn't on screen."""
-        if self.is_open and self.shown:
-            self.state = State.ENTERED
-            self._timer.restart()
+        """A field edit in it has ended (Enter kept it, Escape dropped it).
+        Its state stays: the keys that move, type or edit again go on, so a
+        form is filled at a normal pace. Only an Escape waits, for the quiet
+        time from now (escape_waits): a second Escape pressed before the
+        user saw the first one end the edit would close the dialog, the
+        form's edits with it. (A second Enter only edits the field again.)"""
+        if self.is_open:
+            self.edit_ended_at = time.monotonic()
+
+    def escape_waits(self) -> bool:
+        """Whether an Escape read now is dropped: the quiet time since the
+        last field edit ended hasn't passed. Counted from the edit's end
+        alone: an Escape dropped meanwhile doesn't extend it, so Escape
+        pressed again and again still closes the dialog."""
+        ended = self.edit_ended_at
+        # The quiet time is read here, each time, so a test can change it.
+        return ended is not None and time.monotonic() - ended < _SETTLE_SECONDS
 
     def answer(self, value: Any) -> None:
         """Set its result, while it's open. Unavailable at once: a key read
@@ -325,7 +339,7 @@ class KeyGate:
         if isinstance(top, Opening):
             # A key read before the draw that shows an edit gone (an Escape
             # ended it on the wait for an Alt key's rest) finds the edit
-            # ended, and is judged against the settling that end starts.
+            # ended: a second Escape is judged as one soon after that end.
             top.follow_edit()
         drop = self._decide(head, self._tail(head, processor))
         self._decided = (head, drop)
@@ -388,7 +402,9 @@ class KeyGate:
             # A field edit is on top: its keys are its own (Escape ends it).
             return False
         if opening.state is State.AVAILABLE:
-            return False  # it takes every key
+            # It takes every key, but an Escape soon after a field edit
+            # ended (it would close the form the user is filling in).
+            return head.key == Keys.Escape and opening.escape_waits()
         # G3: drawn and settling. Each key read restarts the quiet time;
         # the keys that move go through.
         opening.key_read()

@@ -309,8 +309,8 @@ async def test_its_exit_is_final():
 async def test_the_key_that_finds_an_edit_ended_is_judged_after_that_end(monkeypatch, quiet):
     """An Escape ends an edit when prompt_toolkit's wait for an Alt key's
     rest is over; a key read before the draw that shows the edit gone finds
-    it ended. Judged against the settling that end starts, a Down moves,
-    whatever the quiet time."""
+    it ended. A Down moves, whatever the quiet time, and the dialog stays
+    available: after an edit ends only an Escape waits."""
     monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", quiet)
     dialog = Dialog("T", "B", [ButtonConfig("OK")])
     opening = Opening(dialog, None, asyncio.get_running_loop())
@@ -323,7 +323,100 @@ async def test_the_key_that_finds_an_edit_ended_is_judged_after_that_end(monkeyp
     try:
         assert gate.drops() is False
         assert not opening.editing
-        assert opening.state is (State.AVAILABLE if quiet == 0 else State.ENTERED)
+        assert opening.state is State.AVAILABLE
+    finally:
+        opening.exit()
+
+
+class _Clock:
+    """A stand-in for _scopes' time module, set by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _edit_just_ended(monkeypatch: pytest.MonkeyPatch, quiet: float) -> tuple[Opening, KeyGate, _Clock]:
+    """An available opening whose field edit has just ended, the time
+    standing still, and a key gate in front of it (``_read`` gives it
+    keys)."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", quiet)
+    clock = _Clock()
+    monkeypatch.setattr(_scopes, "time", clock, raising=False)
+    dialog = Dialog("T", "B", [ButtonConfig("OK")])
+    opening = Opening(dialog, None, asyncio.get_running_loop())
+    opening.shown = True
+    opening.state = State.AVAILABLE
+    opening.editing = True
+    monkeypatch.setattr(dialog, "_is_editing", lambda: False)
+    processor = SimpleNamespace(key_buffer=[], input_queue=deque())
+    gate = KeyGate(SimpleNamespace(key_processor=processor), lambda: opening)  # type: ignore[arg-type]
+    opening.follow_edit()
+    return opening, gate, clock
+
+
+def _read(gate: KeyGate, key: KeyPress | Keys | str, *rest: KeyPress) -> bool:
+    """Whether ``gate`` drops ``key``, read with ``rest`` after it."""
+    processor = gate._app.key_processor
+    processor.key_buffer = [key if isinstance(key, KeyPress) else KeyPress(key)]
+    processor.input_queue = deque(rest)
+    return gate.drops()
+
+
+async def test_soon_after_an_edit_ends_only_an_escape_waits(monkeypatch):
+    """Review 6 finding 1: the dialog settled again once an edit ended, and
+    every key restarted the wait: a form couldn't be filled at a normal
+    pace. Only a second Escape waits (it would close the form, its edits
+    with it), for the quiet time from the edit's end; the dialog stays
+    available."""
+    opening, gate, clock = _edit_just_ended(monkeypatch, 0.3)
+    try:
+        clock.now += 0.1
+        assert _read(gate, Keys.Escape) is True
+        for key in (Keys.Down, Keys.ControlM, "x", Keys.Tab):
+            assert _read(gate, key) is False, key
+        assert opening.state is State.AVAILABLE
+        clock.now += 0.25  # 0.35 s after the edit's end
+        assert _read(gate, Keys.Escape) is False
+    finally:
+        opening.exit()
+
+
+async def test_an_escape_soon_after_an_edit_ends_is_dropped_whole(monkeypatch):
+    """G6: an Alt key (Escape read with an arrow) soon after an edit ends
+    is dropped with its arrow."""
+    opening, gate, clock = _edit_just_ended(monkeypatch, 0.3)
+    try:
+        arrow = KeyPress(Keys.Down)
+        assert _read(gate, Keys.Escape, arrow) is True
+        assert _read(gate, arrow) is True  # the Escape's arrow
+        assert _read(gate, Keys.Down) is False  # a Down of its own
+    finally:
+        opening.exit()
+
+
+async def test_the_wait_after_an_edit_is_fixed_from_its_end(monkeypatch):
+    """A dropped Escape doesn't extend it: Escape pressed again and again
+    still closes the form. Neither does another key."""
+    opening, gate, clock = _edit_just_ended(monkeypatch, 0.3)
+    try:
+        for _ in range(5):
+            clock.now += 0.05
+            assert _read(gate, Keys.Escape) is True
+            assert _read(gate, Keys.Down) is False
+        clock.now += 0.06  # 0.31 s after the edit's end
+        assert _read(gate, Keys.Escape) is False
+    finally:
+        opening.exit()
+
+
+async def test_with_no_quiet_time_an_escape_after_an_edit_goes_through(monkeypatch):
+    """The quiet time is read when the Escape is: the suite's 0 leaves no wait."""
+    opening, gate, clock = _edit_just_ended(monkeypatch, 0.0)
+    try:
+        assert _read(gate, Keys.Escape) is False
     finally:
         opening.exit()
 

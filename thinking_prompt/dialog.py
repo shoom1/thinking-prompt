@@ -198,11 +198,12 @@ class Dialog:
 
     Nobody answers a dialog they haven't seen: it takes no keys until it
     has been drawn (while a "too small" notice stands in for it, only
-    Escape, if escapable, and Ctrl+C). After its first draw, after a field
-    edit ends, and after it's drawn again following a notice, it ignores
-    the keys that answer it (Enter, Space, Escape, letters, digits, a
-    paste) until 0.4 s pass with no key; the arrows, Home/End, PgUp/PgDn,
-    Tab and Shift+Tab move meanwhile. Ctrl+C always works. Escape read
+    Escape, if escapable, and Ctrl+C). After its first draw, and after
+    it's drawn again following a notice, it ignores the keys that answer
+    it (Enter, Space, Escape, letters, digits, a paste) until 0.4 s pass
+    with no key; the arrows, Home/End, PgUp/PgDn, Tab and Shift+Tab move
+    meanwhile. For 0.4 s after a field edit ends, only Escape is ignored
+    (a second one would close the form). Ctrl+C always works. Escape read
     with an arrow (Alt+arrow) is ignored; Escape with a letter closes the
     dialog. Two-key bindings work once it has settled.
 
