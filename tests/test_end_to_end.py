@@ -22,6 +22,7 @@ from prompt_toolkit.application import Application, create_app_session
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.enums import DEFAULT_BUFFER
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import PipeInput, create_pipe_input
 from prompt_toolkit.keys import Keys
@@ -2408,6 +2409,42 @@ class TestKeysTypedAsADialogOpens:
                 await asyncio.sleep(self.SETTLE * 1.5)
                 inp.send_text("\x19")
                 await wait_until(lambda: fired == [1])
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
+    async def test_an_eager_any_key_binding_added_later_waits_at_a_settling_dialog(self):
+        """Review 6 (mutant D08): each show puts the key gate last among
+        the app's bindings. Of two eager Keys.Any bindings the later wins:
+        one the app added after the session was made acted at a settling
+        dialog. (A non-eager binding never outranks the gate, eager.)"""
+        answers: list[Any] = []
+        typed: list[str] = []
+
+        async def handler(text: str) -> None:
+            await asyncio.sleep(self.SETTLE * 1.5)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session() as (session, inp):
+            # Only at a dialog (at the prompt it would take "clean up"), and
+            # only for one key, so the Enter that answers it reaches the dialog.
+            session.app.key_bindings.add(
+                Keys.Any, eager=True, filter=Condition(lambda: dialog_open(session) and not typed)
+            )(lambda event: typed.append(event.data))
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                await asyncio.sleep(0.05)
+                mark = counter.count
+                inp.send_text("x")
+                await counter.reaches(mark + 1)
+                assert typed == []
+                await asyncio.sleep(self.SETTLE * 1.5)
+                inp.send_text("x")
+                await wait_until(lambda: typed == ["x"])
                 inp.send_text(ENTER)
                 await wait_until(lambda: answers == [True])
 
