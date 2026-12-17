@@ -21,6 +21,7 @@ import pytest
 from prompt_toolkit.application import Application, create_app_session
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.enums import DEFAULT_BUFFER
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import PipeInput, create_pipe_input
 from prompt_toolkit.keys import Keys
@@ -2916,6 +2917,88 @@ class TestKeysTypedAsADialogOpens:
                 inp.send_text(CTRL_C)
                 await wait_until(lambda: ended == ["cancelled"], timeout=self.SETTLE / 2)
                 await wait_until(lambda: not dialog_open(session))
+
+            await run_with(session, handler, script)
+
+
+class TestTheReadmesHeadlessRecipe:
+    """README, Dialogs: a headless test that types at a dialog waits for
+    its first draw, then 0.5 s, before a key that answers it; after a
+    field edit ends, 0.5 s again before an Escape. Followed as written,
+    with the real 0.4 s. (Review 6 finding 6: "waits for it to be drawn,
+    then 0.4 s" named no way to see the draw, and a sleep of 0.40 s after
+    the call answered 0 of 5.)"""
+
+    @pytest.fixture(autouse=True)
+    def _real_quiet_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", 0.4)
+
+    @staticmethod
+    def _watchdog() -> asyncio.TimerHandle:
+        """Cancels this test's task should the recipe hang (it awaits with no timeout)."""
+        task = asyncio.current_task()
+        assert task is not None
+        return asyncio.get_running_loop().call_later(5, task.cancel)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_it_answers_the_dialog(self, placement: str):
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            answers.append(await session.yes_no_dialog("Deploy", "Deploy to production?"))
+
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            session = ThinkingPromptSession(dialog_placement=placement)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                watchdog = self._watchdog()
+                # The README's recipe, as written:
+                drawn = asyncio.Event()
+
+                def on_render(app):  # type: ignore[no-untyped-def]
+                    if not app.layout.has_focus(DEFAULT_BUFFER):  # a dialog has the keys
+                        drawn.set()
+
+                session.app.after_render += on_render
+                pipe.send_text("deploy\r")  # your handler asks with a dialog
+                await drawn.wait()
+                await asyncio.sleep(0.5)
+                pipe.send_text("\r")  # presses its focused button
+                # (end of the recipe)
+                await wait_until(lambda: answers == [True])
+                watchdog.cancel()
+
+            await run_with(session, handler, script)
+
+    async def test_an_escape_after_a_field_edit_waits_again(self):
+        results: list[Any] = []
+        dialog = Dialog("Deploy", fields=[TextField("tag", "Tag", default="v1")],
+                        buttons=[ButtonConfig("OK", result="ok")])
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            session = ThinkingPromptSession()
+
+            async def script(run: asyncio.Task[None]) -> None:
+                watchdog = self._watchdog()
+                drawn = asyncio.Event()
+
+                def on_render(app):  # type: ignore[no-untyped-def]
+                    if not app.layout.has_focus(DEFAULT_BUFFER):  # a dialog has the keys
+                        drawn.set()
+
+                session.app.after_render += on_render
+                pipe.send_text("deploy\r")  # your handler asks with a dialog
+                await drawn.wait()
+                await asyncio.sleep(0.5)
+                pipe.send_text("\r" + "2" + "\r")  # edit the tag, type, keep it
+                await asyncio.sleep(0.5)  # after a field edit ends, 0.5 s again
+                pipe.send_text("\x1b")
+                await wait_until(lambda: results == [None])
+                assert dialog.values == {"tag": "v12"}
+                watchdog.cancel()
 
             await run_with(session, handler, script)
 

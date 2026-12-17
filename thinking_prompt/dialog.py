@@ -204,9 +204,13 @@ class Dialog:
     with no key; the arrows, Home/End, PgUp/PgDn, Tab and Shift+Tab move
     meanwhile (but Left and Right on a checkbox or select field, which
     change it, wait too). For 0.4 s after a field edit ends, only Escape
-    is ignored (a second one would close the form). Ctrl+C always works.
-    Escape read with an arrow (Alt+arrow) is ignored; Escape with a
-    letter closes the dialog. Two-key bindings work once it has settled.
+    is ignored (a second one would close the form). Escape is read at
+    once: while a dialog is open, the wait that tells a lone Escape from
+    the start of another key is 0.05 s. Ctrl+C cancels the running query,
+    and a dialog it awaits with it; a dialog a background task shows
+    stays open. Escape read with an arrow (Alt+arrow) is ignored; Escape
+    with a letter closes the dialog. Two-key bindings work once it has
+    settled.
 
     The class attributes are the only defaults: constructor arguments
     override them per instance, subclasses override them as class attributes.
@@ -471,10 +475,12 @@ class Dialog:
         Call this from button handlers to close the dialog
         and return a value. It answers the show that's open when it's
         called (none: it does nothing), except from work an earlier show
-        of this dialog started (a button handler and the tasks it
-        starts): that answers nothing (logged at debug level), so a
-        check that finishes after the dialog closed can't answer its
-        next show.
+        of this dialog started (a ``ButtonConfig`` handler and the asyncio
+        tasks it starts): that answers nothing (logged at debug level),
+        so a check that finishes after the dialog closed can't answer
+        its next show. Work started any other way (by a widget in a
+        custom ``body``, by ``build_body()``, on a thread of your own)
+        answers whichever show is open: give it a new Dialog each show.
 
         Args:
             value: The value to return from show_dialog().
