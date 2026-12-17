@@ -548,14 +548,15 @@ result = await session.show_dialog(Dialog(
 
 A button either returns a fixed `result` or runs a `handler`, which decides
 what happens: `set_result(...)` or `cancel()` closes the dialog, and doing
-nothing keeps it open (while input is invalid, say). Work a `ButtonConfig`
-handler starts with asyncio (a task, or `asyncio.to_thread()`) that calls
-`set_result()` after the dialog has closed answers nothing, even if the
-same `Dialog` is shown again by then. Work started any other way answers
-whichever show of that `Dialog` is open when it calls `set_result()`: work
-that a widget of your own in the `body` or `build_body()` starts, and a
-result that a `threading.Thread` or `run_in_executor()` posts back. For
-such work, make a new `Dialog` for each show. For a form, give the dialog
+nothing keeps it open (while input is invalid, say). A handler can start
+work that calls `set_result()` later, a check, say. If a `ButtonConfig`
+handler started the work, its `set_result()` answers nothing once that
+show has closed, even if the same `Dialog` is open again. This covers the
+asyncio tasks the handler starts and the tasks those start. Work started
+elsewhere answers whichever show of the `Dialog` is open when it calls
+`set_result()`. That includes a key handler of a widget of your own in the
+`body`, and a `threading.Thread` or `run_in_executor()` of your own. Give
+such work a new `Dialog` for each show. For a form, give the dialog
 `fields` and read what they hold with `dialog.values`; for other content,
 pass any prompt_toolkit container as `body`, or subclass `Dialog` and
 override `build_body()` / `get_buttons()`:
@@ -581,8 +582,10 @@ name = await session.show_dialog(LoginDialog())
 ```
 
 Escape closes any dialog and returns `None` (or the dialog's
-`escape_result`). To require a button press instead, pass
-`escapable=False` to `Dialog(...)`, or set `escapable = False` on a
+`escape_result`). So does an Escape read together with a letter
+(Alt+letter, or a letter typed right after Escape); one read together
+with an arrow (Alt+arrow) is ignored. To require a button press instead,
+pass `escapable=False` to `Dialog(...)`, or set `escapable = False` on a
 subclass. A dialog reads Escape at once: while one is open, the wait that
 tells a lone Escape from the start of another key (an arrow sends Escape
 and more) is 0.05 s, not the usual 0.5 s. On a slow connection, the parts
@@ -607,8 +610,8 @@ before keys already typed are read.
 
 For 0.4 s after a field edit ends, only Escape is ignored, so a second
 Escape doesn't close the form; other keys act at once, and a form can be
-filled at a normal pace. An Escape read together with an arrow (Alt+arrow)
-is ignored; Escape with a letter closes the dialog.
+filled at a normal pace. Meanwhile an Escape read together with a letter
+is ignored with it.
 
 Ctrl+C at a dialog cancels the running handler or query, also while the
 dialog settles or a notice stands in for it, and a dialog that handler or
@@ -647,8 +650,8 @@ await asyncio.sleep(0.5)
 pipe.send_text("\r")  # presses its focused button
 ```
 
-After a field edit ends, wait 0.5 s again before an Escape; other keys
-don't need it.
+Before an Escape, wait 0.6 s after the key that ends a field edit (Enter
+or Escape); other keys don't need it.
 
 A `Dialog` needs something to take keyboard focus: a button, a field, or
 a focusable body (a `TextArea`, say). Otherwise `show_dialog()` raises
