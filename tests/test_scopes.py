@@ -344,7 +344,7 @@ def _edit_just_ended(monkeypatch: pytest.MonkeyPatch, quiet: float) -> tuple[Ope
     keys)."""
     monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", quiet)
     clock = _Clock()
-    monkeypatch.setattr(_scopes, "time", clock, raising=False)
+    monkeypatch.setattr(_scopes, "time", clock)
     dialog = Dialog("T", "B", [ButtonConfig("OK")])
     opening = Opening(dialog, None, asyncio.get_running_loop())
     opening.shown = True
@@ -393,6 +393,24 @@ async def test_an_escape_soon_after_an_edit_ends_is_dropped_whole(monkeypatch):
         assert _read(gate, Keys.Escape, arrow) is True
         assert _read(gate, arrow) is True  # the Escape's arrow
         assert _read(gate, Keys.Down) is False  # a Down of its own
+    finally:
+        opening.exit()
+
+
+async def test_a_cursor_reply_read_after_an_escape_isnt_its_tail(monkeypatch):
+    """Review 6 (mutant G08): G6 drops the key read with a dropped Escape
+    (an Alt key's rest). A reply to the renderer's cursor request read
+    after it isn't one: the Escape is judged alone, and the reply goes on
+    to the renderer."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 5)
+    opening = _opening()
+    opening.drawn(itself=True)  # settling
+    processor = SimpleNamespace(key_buffer=[], input_queue=deque())
+    gate = KeyGate(SimpleNamespace(key_processor=processor), lambda: opening)  # type: ignore[arg-type]
+    try:
+        reply = KeyPress(Keys.CPRResponse, "\x1b[5;1R")
+        assert _read(gate, Keys.Escape, reply) is True  # an Escape at a settling dialog
+        assert _read(gate, reply) is False
     finally:
         opening.exit()
 

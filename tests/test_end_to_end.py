@@ -181,6 +181,14 @@ def dialog_rendered(session: ThinkingPromptSession) -> bool:
     return dialog_open(session) and layout.current_window in layout.visible_windows
 
 
+def _subclasses(cls: type) -> set[type]:
+    """Every subclass of ``cls``, its subclasses' too."""
+    found = set(cls.__subclasses__())
+    for sub in list(found):
+        found |= _subclasses(sub)
+    return found
+
+
 class KeyCounter:
     """Counts the keys the session's key processor has handled, a key a
     dialog drops included, a cursor-position reply not."""
@@ -2707,6 +2715,39 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
+    async def test_a_right_dropped_at_a_settling_checkbox_restarts_the_quiet_time(self):
+        """A key that changes the focused field's value is dropped as a key
+        that answers is, the quiet time starting again: a Right 0.25 s
+        after the draw, and the dialog still settles 0.15 s past the 0.3 s
+        it would have."""
+        results: list[Any] = []
+        dialog = Dialog(
+            "Push",
+            fields=[CheckboxField("force", "Force push (--force)", default=False)],
+            buttons=[ButtonConfig("Push", result="push"), ButtonConfig("Cancel")],
+        )
+
+        async def handler(text: str) -> None:
+            keys_after_own_draw(session, inp, [(0.25, RIGHT)])
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await counter.reaches(len("go" + ENTER) + 1, timeout=3)  # then the Right
+                opening = dialog._opening
+                assert opening is not None
+                await asyncio.sleep(0.15)
+                assert opening.state is scopes_module.State.ENTERED
+                assert dialog.values["force"] is False
+                await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
+                dialog.cancel()
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
     # Each moving key (_scopes._MOVING_KEYS) as a terminal sends it.
     MOVING = {
         Keys.Up: UP, Keys.Down: DOWN, Keys.Left: LEFT, Keys.Right: RIGHT,
@@ -2721,8 +2762,8 @@ class TestKeysTypedAsADialogOpens:
         """Review 6 finding 4: the keys that move pass a settling dialog,
         and a checkbox's or a select's Left and Right changed its value
         unseen. Every moving key, at every field type of a settling dialog:
-        no value changes. (A field type or a moving key added later is
-        walked too.)"""
+        no value changes. (A moving key or a field type added later, a
+        subclass of one of these included, fails it until it's walked.)"""
         # Settling throughout: no two keys here are that far apart.
         monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", 5)
         assert set(self.MOVING) == scopes_module._MOVING_KEYS
@@ -2735,7 +2776,7 @@ class TestKeysTypedAsADialogOpens:
             RadioField("radio", "Radio", options=["a", "b", "c"], default="b"),
             ChoiceField("choice", "Choice", options=["a", "b", "c"], default="b"),
         ]
-        assert {type(field) for field in fields} == set(Field.__subclasses__())
+        assert {type(field) for field in fields} == _subclasses(Field)
         results: list[Any] = []
         dialog = Dialog(
             "Every field", fields=fields, buttons=[ButtonConfig("OK", result="ok")], placement=placement
@@ -2765,6 +2806,97 @@ class TestKeysTypedAsADialogOpens:
                 await wait_until(lambda: results == [None])
 
             await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("key", ["shift-tab", "home", "end", "pageup", "pagedown"])
+    async def test_the_other_moving_keys_move_while_it_settles(self, monkeypatch: pytest.MonkeyPatch, key: str):
+        """Review 6 (mutants K01 to K03): Shift+Tab, Home/End and PgUp/PgDn
+        pass a settling dialog, as the arrows and Tab do, and no test
+        dropped them. Each moves what it moves (the focus, a text area's
+        cursor, the text) while the dialog settles."""
+        # Settling throughout: nothing here waits that long.
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", 5)
+        area = TextArea(text="hello world")
+        sent = {"shift-tab": SHIFT_TAB, "home": "\x1b[H", "end": "\x1b[F", "pageup": PGUP, "pagedown": PGDN}[key]
+        where: Callable[[], Any]
+        if key == "shift-tab":  # from Yes to No
+            dialog = Dialog("Approve", "Run it?", [ButtonConfig("Yes", result=True), ButtonConfig("No", result=False)])
+            where = lambda: session.app.layout.current_window  # noqa: E731
+        elif key in ("home", "end"):  # the text area has the focus
+            dialog = Dialog("Note", area, [ButtonConfig("OK", result="ok")])
+            where = lambda: area.buffer.cursor_position  # noqa: E731
+        else:  # a box's text that doesn't fit
+            text = "\n".join(f"line {i:02}" for i in range(40))
+            dialog = Dialog("Long", text, [ButtonConfig("OK", result="ok")], max_height=12)
+            where = lambda: first_line_shown(session)  # noqa: E731
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
+                if key == "home":
+                    area.buffer.cursor_position = len(area.text)
+                elif key == "pageup":
+                    inp.send_text(DOWN * 5)  # ↓ scrolls a box's text
+                    await wait_until(lambda: first_line_shown(session) == 5)
+                before = where()
+                mark = counter.count
+                inp.send_text(sent)
+                await counter.reaches(mark + 1)
+                await wait_until(lambda: where() != before)
+                assert opening.state is scopes_module.State.ENTERED  # read while it settled
+                dialog.cancel()
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
+    async def test_sigint_still_stops_the_query(self):
+        """Review 6 (mutant K04): Ctrl+C read while the session prints
+        comes as SIGINT (the terminal in cooked mode); a settling dialog
+        lets it through, as it does Ctrl+C."""
+        ended: list[str] = []
+
+        async def handler(text: str) -> None:
+            try:
+                await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?")
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("clean up" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                session.app.key_processor.send_sigint()
+                await wait_until(lambda: ended == ["cancelled"], timeout=self.SETTLE / 2)
+                await wait_until(lambda: not dialog_open(session))
+
+            await run_with(session, handler, script)
+
+    async def test_an_escape_waiting_for_an_alt_keys_rest_as_it_opens_doesnt_cancel_it(self):
+        """Review 6 (esc_before_open.py): an Escape pressed at the prompt,
+        which the terminal has let go of (0.5 s), waits in the key
+        processor for an Alt key's rest (the app's timeoutlen, 1 s). A
+        dialog that opened meanwhile took it, unseen, when that wait ended:
+        the key gate had let it through at the prompt. The open drops it,
+        and the gate forgets what it decided."""
+        with piped_session() as (session, inp):
+            async with session:
+                processor = session.app.key_processor
+                inp.send_text(ESCAPE)  # at the prompt
+                await wait_until(lambda: [press.key for press in processor.key_buffer] == [Keys.Escape])
+                shown = asyncio.ensure_future(session.yes_no_dialog("Approve", "Run it?"))
+                await asyncio.sleep(1.5)  # past the wait for an Alt key's rest
+                inp.send_text(ENTER)
+                assert await asyncio.wait_for(shown, timeout=2) is True
 
     async def test_ctrl_c_still_stops_the_query(self):
         ended: list[str] = []
@@ -3133,8 +3265,9 @@ class TestDialogEscape:
             await run_with(session, handler, script)
 
     async def test_a_key_a_pause_after_an_escape_ends_an_edit_is_taken(self, quiet_time: float):
-        """Guard: the dialog settles from the draw that shows the edit gone,
-        not from the next key (which it would drop, however long after)."""
+        """Guard: the wait for a second Escape counts from the edit's end
+        (which the draw that shows the edit gone notices), not from the
+        next key (which it would drop, however long after)."""
         results: list[Any] = []
         dialog = Dialog(
             "Settings",
