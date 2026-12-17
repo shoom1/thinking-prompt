@@ -475,13 +475,13 @@ class Dialog:
         Call this from button handlers to close the dialog
         and return a value. It answers the show that's open when it's
         called (none: it does nothing). From work a ``ButtonConfig``
-        handler of an earlier show of this dialog started (the asyncio
-        tasks it starts, and the tasks they start), it answers nothing
-        (logged at debug level), so a check that finishes after the
-        dialog closed can't answer its next show. Work started elsewhere
-        (a custom widget's own handler, a thread or executor of your own)
-        answers whichever show is open: give such work a new Dialog each
-        show.
+        handler of an earlier show of this dialog started as an asyncio
+        task (and the tasks it starts, or asyncio.to_thread()), it
+        answers nothing (logged at debug level), so a check that finishes
+        after the dialog closed can't answer its next show. Other work (a
+        custom widget's own handler, a thread or run_in_executor(), even
+        one a ButtonConfig handler starts) answers whichever show is open:
+        give such work a new Dialog each show.
 
         Args:
             value: The value to return from show_dialog().

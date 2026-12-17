@@ -550,13 +550,13 @@ A button either returns a fixed `result` or runs a `handler`, which decides
 what happens: `set_result(...)` or `cancel()` closes the dialog, and doing
 nothing keeps it open (while input is invalid, say). A handler can start
 work that calls `set_result()` later, a check, say. If a `ButtonConfig`
-handler started the work, its `set_result()` answers nothing once that
-show has closed, even if the same `Dialog` is open again. This covers the
-asyncio tasks the handler starts and the tasks those start. Work started
-elsewhere answers whichever show of the `Dialog` is open when it calls
-`set_result()`. That includes a key handler of a widget of your own in the
-`body`, and a `threading.Thread` or `run_in_executor()` of your own. Give
-such work a new `Dialog` for each show. For a form, give the dialog
+handler started the work as an asyncio task, its `set_result()` answers
+nothing once that show has closed, even if the same `Dialog` is open
+again. This covers the tasks those tasks start, and `asyncio.to_thread()`.
+Other work answers whichever show of the `Dialog` is open when it calls
+`set_result()`: a key handler of a widget of your own in the `body`, or a
+`threading.Thread` or `run_in_executor()`, even one a `ButtonConfig`
+handler starts. Give such work a new `Dialog` for each show. For a form, give the dialog
 `fields` and read what they hold with `dialog.values`; for other content,
 pass any prompt_toolkit container as `body`, or subclass `Dialog` and
 override `build_body()` / `get_buttons()`:
@@ -613,8 +613,8 @@ Escape doesn't close the form; other keys act at once, and a form can be
 filled at a normal pace. Meanwhile an Escape read together with a letter
 is ignored with it.
 
-Ctrl+C at a dialog cancels the running handler or query, also while the
-dialog settles or a notice stands in for it, and a dialog that handler or
+Ctrl+C at a dialog cancels the running handler or query, also during the
+dialog's 0.4 s wait or while a notice stands in for it, and a dialog that handler or
 query awaits closes with it. A dialog a background task shows stays open:
 Escape or a button closes it (an `escapable=False` one under the notice
 stays until the terminal is big enough).

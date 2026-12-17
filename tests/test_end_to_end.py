@@ -3123,11 +3123,12 @@ class TestDialogEscape:
 
             await run_with(session, handler, script)
 
-    async def test_escape_ends_a_text_edit_in_about_half_a_second(self):
+    async def test_escape_ends_a_text_edit_at_once(self):
         """prompt_toolkit waited 1 s for an Alt key after Escape, on top of
         the 0.5 s it takes to tell Escape from an escape sequence: an edit
         ended 1.5 s after Escape, and a second Escape meanwhile dropped it
-        and closed the dialog, the whole form with it."""
+        and closed the dialog, the whole form with it. At a dialog both
+        waits are 0.05 s: the edit ends in about 0.1 s."""
         dialog = Dialog("Login", fields=[TextField("user", "Username")])
 
         async def handler(text: str) -> None:
@@ -3143,12 +3144,13 @@ class TestDialogEscape:
                 await wait_until(lambda: dialog._is_editing())
                 started = time.monotonic()
                 inp.send_text(ESCAPE)
-                # Drawn without the edit: an Escape pressed before that is
-                # dropped, as it answered what wasn't on screen.
+                # The edit ends once both 0.05 s waits are over (a second
+                # Escape within the quiet time of that end would be dropped;
+                # the suite's quiet time is 0).
                 opening = dialog._opening
                 assert opening is not None
                 await wait_until(lambda: not dialog._is_editing() and not opening.editing, timeout=2)
-                assert time.monotonic() - started < 0.9
+                assert time.monotonic() - started < 0.4
                 assert dialog_open(session)
                 inp.send_text(ESCAPE)
                 await wait_until(lambda: not dialog_open(session))
