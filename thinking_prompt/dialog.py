@@ -202,10 +202,11 @@ class Dialog:
     it's drawn again following a notice, it ignores the keys that answer
     it (Enter, Space, Escape, letters, digits, a paste) until 0.4 s pass
     with no key; the arrows, Home/End, PgUp/PgDn, Tab and Shift+Tab move
-    meanwhile. For 0.4 s after a field edit ends, only Escape is ignored
-    (a second one would close the form). Ctrl+C always works. Escape read
-    with an arrow (Alt+arrow) is ignored; Escape with a letter closes the
-    dialog. Two-key bindings work once it has settled.
+    meanwhile (but Left and Right on a checkbox or select field, which
+    change it, wait too). For 0.4 s after a field edit ends, only Escape
+    is ignored (a second one would close the form). Ctrl+C always works.
+    Escape read with an arrow (Alt+arrow) is ignored; Escape with a
+    letter closes the dialog. Two-key bindings work once it has settled.
 
     The class attributes are the only defaults: constructor arguments
     override them per instance, subclasses override them as class attributes.

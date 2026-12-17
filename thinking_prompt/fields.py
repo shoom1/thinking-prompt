@@ -10,7 +10,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import KW_ONLY, dataclass
-from typing import Any, Generic, Literal, TypeVar
+from typing import Any, ClassVar, Generic, Literal, TypeVar
 
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
@@ -18,6 +18,7 @@ from prompt_toolkit.filters import Condition, is_done
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_bindings import KeyBindingsBase
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import (
     BufferControl,
     ConditionalContainer,
@@ -435,6 +436,12 @@ class FieldControl(RowControl, ABC, Generic[T]):
     typed access to their item-specific fields (e.g. options, width).
     """
 
+    # The keys that move (they pass a dialog that's settling:
+    # _scopes._MOVING_KEYS) which change this field's value outside an
+    # edit. A settling dialog drops them here, as it drops the keys that
+    # answer it: nobody changes what they haven't seen.
+    value_keys: ClassVar[frozenset[Keys]] = frozenset()
+
     def __init__(self, item: T) -> None:
         self._item: T = item
         self._value: Any = item.default
@@ -573,7 +580,9 @@ class FieldControl(RowControl, ABC, Generic[T]):
 
 
 class CheckboxFieldControl(FieldControl[CheckboxField]):
-    """Checkbox control that toggles on Space/Enter."""
+    """Checkbox control that toggles on Space/Enter, and Left/Right."""
+
+    value_keys = frozenset({Keys.Left, Keys.Right})
 
     @property
     def hints(self) -> frozenset[str]:
@@ -614,6 +623,8 @@ class CheckboxFieldControl(FieldControl[CheckboxField]):
 
 class SelectFieldControl(FieldControl[SelectField]):
     """Inline select control that cycles through options with Left/Right keys."""
+
+    value_keys = frozenset({Keys.Left, Keys.Right})
 
     @property
     def hints(self) -> frozenset[str]:

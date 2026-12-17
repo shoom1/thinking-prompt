@@ -22,6 +22,7 @@ from prompt_toolkit.application.current import set_app
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import PipeInput, create_pipe_input
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import BufferControl, HSplit
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.widgets import Button, Label, RadioList, TextArea
@@ -35,6 +36,7 @@ from thinking_prompt import (
     ChoiceField,
     Dialog,
     DropdownField,
+    Field,
     RadioField,
     SelectField,
     TextField,
@@ -2665,6 +2667,103 @@ class TestKeysTypedAsADialogOpens:
         values = await self._fill_at_a_normal_pace(dialog, keys, then=ENTER)
         assert ran == []
         assert values == {"region": "eu", "size": "medium"}
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_right_at_a_settling_checkbox_waits(self, placement: str):
+        """Review 6 finding 4 (gate/repro.sh arrow): Right typed as a form
+        opened (it moves between buttons, so it passes a settling dialog)
+        flipped its checkbox unseen: a force push. A moving key that changes
+        the focused field's value waits, as the keys that answer it do."""
+        results: list[Any] = []
+        dialog = Dialog(
+            "Push",
+            "Push the branch?",
+            fields=[
+                CheckboxField("force", "Force push (--force)", default=False),
+                SelectField("remote", "Remote", options=["origin", "upstream", "prod"], default="origin"),
+            ],
+            buttons=[ButtonConfig("Push", result="push"), ButtonConfig("Cancel")],
+            placement=placement,
+        )
+
+        async def handler(text: str) -> None:
+            at_own_draw(session, inp, RIGHT)
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await counter.reaches(len("go" + ENTER) + 1, timeout=3)  # then the Right
+                assert dialog_open(session)
+                assert dialog.values["force"] is False
+                await asyncio.sleep(self.SETTLE * 1.5)  # the user reads it
+                inp.send_text(RIGHT)
+                await wait_until(lambda: dialog.values["force"] is True)
+                dialog.cancel()
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
+    # Each moving key (_scopes._MOVING_KEYS) as a terminal sends it.
+    MOVING = {
+        Keys.Up: UP, Keys.Down: DOWN, Keys.Left: LEFT, Keys.Right: RIGHT,
+        Keys.Home: "\x1b[H", Keys.End: "\x1b[F", Keys.PageUp: PGUP, Keys.PageDown: PGDN,
+        Keys.Tab: TAB, Keys.BackTab: SHIFT_TAB,
+    }
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_no_moving_key_changes_a_field_while_it_settles(
+        self, monkeypatch: pytest.MonkeyPatch, placement: str
+    ):
+        """Review 6 finding 4: the keys that move pass a settling dialog,
+        and a checkbox's or a select's Left and Right changed its value
+        unseen. Every moving key, at every field type of a settling dialog:
+        no value changes. (A field type or a moving key added later is
+        walked too.)"""
+        # Settling throughout: no two keys here are that far apart.
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", 5)
+        assert set(self.MOVING) == scopes_module._MOVING_KEYS
+        fields: list[Field] = [
+            TextField("text", "Text", default="t"),
+            CheckboxField("check", "Check", default=False),
+            SelectField("select", "Select", options=["a", "b", "c"], default="b"),
+            DropdownField("dropdown", "Dropdown", options=["a", "b", "c"], default="b"),
+            ChecklistField("checklist", "Checklist", options=["a", "b"], default=["a"]),
+            RadioField("radio", "Radio", options=["a", "b", "c"], default="b"),
+            ChoiceField("choice", "Choice", options=["a", "b", "c"], default="b"),
+        ]
+        assert {type(field) for field in fields} == set(Field.__subclasses__())
+        results: list[Any] = []
+        dialog = Dialog(
+            "Every field", fields=fields, buttons=[ButtonConfig("OK", result="ok")], placement=placement
+        )
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
+                before = dict(dialog.values)
+                for control in dialog._form.controls:
+                    for key, sent in self.MOVING.items():
+                        session.app.layout.focus(control.start_stop())
+                        mark = counter.count
+                        inp.send_text(sent)
+                        await counter.reaches(mark + 1)
+                        assert opening.state is scopes_module.State.ENTERED  # read while it settled
+                        assert dialog.values == before, (type(control.item).__name__, key)
+                dialog.cancel()
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
 
     async def test_ctrl_c_still_stops_the_query(self):
         ended: list[str] = []

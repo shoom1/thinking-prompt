@@ -41,7 +41,9 @@ _PASSED_KEYS = frozenset({
 
 # Keys that move the cursor or the focus and answer nothing: a dialog lets
 # them through once drawn, while the typing goes on too, so the focus is
-# where the user put it when a key that answers comes after a pause.
+# where the user put it when a key that answers comes after a pause. Not
+# one that changes the focused field's value (FieldControl.value_keys: a
+# checkbox's Left and Right).
 _MOVING_KEYS = frozenset({
     Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
     Keys.PageUp, Keys.PageDown, Keys.Tab, Keys.BackTab,
@@ -406,6 +408,11 @@ class KeyGate:
             # ended (it would close the form the user is filling in).
             return head.key == Keys.Escape and opening.escape_waits()
         # G3: drawn and settling. Each key read restarts the quiet time;
-        # the keys that move go through.
+        # the keys that move go through, but one that changes the focused
+        # field's value (a checkbox's Left and Right: FieldControl.value_keys)
+        # waits, as the keys that answer it do.
         opening.key_read()
-        return head.key not in _MOVING_KEYS
+        if head.key not in _MOVING_KEYS:
+            return True
+        focused = self._app.layout.current_control
+        return head.key in getattr(focused, "value_keys", frozenset())
