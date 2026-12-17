@@ -147,6 +147,13 @@ def call_in(scope: Scope, fn: Callable[[], T]) -> T:
     return context_in(scope).run(fn)
 
 
+def context_without_scopes() -> contextvars.Context:
+    """A copy of the current context with an empty chain."""
+    ctx = contextvars.copy_context()
+    ctx.run(_CHAIN.set, ())
+    return ctx
+
+
 def innermost_opening_of(dialog: Dialog) -> Opening | None:
     """The innermost opening of ``dialog`` in the chain, if any."""
     for scope in reversed(chain()):

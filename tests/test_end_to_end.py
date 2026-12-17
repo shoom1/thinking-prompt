@@ -4075,6 +4075,127 @@ class TestOneOpeningAtATime:
             await run_with(session, handler, script)
 
 
+class TestADialogShownAgainInTheBlockItsButtonStarted:
+    """Review 6 finding 3 (p04b): a launcher kept as one Dialog, whose
+    Start button starts the task that runs the session's next block. The
+    app handled every key in the context of whoever entered the block,
+    which carried the launcher's earlier show: shown again in that block,
+    its own Escape and result= buttons were taken for late work of that
+    show, and answered nothing (shown by a task, nothing got out of it)."""
+
+    @staticmethod
+    async def _blocks(
+        launcher: Dialog,
+        next_block: Callable[[ThinkingPromptSession, PipeInput], Awaitable[None]],
+        *,
+        to_start: str = ENTER,
+    ) -> None:
+        """Block 1 shows ``launcher``; ``to_start`` presses its Start
+        button, which starts the task that runs ``next_block`` once block
+        1 has ended. Waits for that task."""
+        started: list[asyncio.Task[None]] = []
+        first_ended = asyncio.Event()
+
+        async def chat() -> None:
+            await first_ended.wait()
+            await next_block(session, inp)
+
+        def start() -> None:
+            launcher.set_result("start")
+            started.append(asyncio.ensure_future(chat()))
+
+        launcher.buttons = [ButtonConfig("Start", handler=start), ButtonConfig("Quit", result="quit")]
+        with piped_session() as (session, inp):
+            async with session:
+                shown = asyncio.ensure_future(session.show_dialog(launcher))
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(to_start)
+                assert await asyncio.wait_for(shown, timeout=2) == "start"
+            first_ended.set()
+            await asyncio.wait_for(started[0], timeout=10)
+
+    @pytest.mark.parametrize(("keys", "answer"), [(ESCAPE, None), (RIGHT + ENTER, "quit")], ids=["escape", "result-button"])
+    async def test_shown_by_a_task_its_own_keys_answer_it(self, keys: str, answer: Any):
+        launcher = Dialog("Launcher", "What now?")
+
+        async def next_block(session: ThinkingPromptSession, inp: PipeInput) -> None:
+            async def script(run: asyncio.Task[None]) -> None:
+                shown = asyncio.ensure_future(session.show_dialog(launcher))  # a task of the app's
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(keys)
+                await wait_until(shown.done)
+                assert shown.result() == answer
+                inp.send_text(CTRL_D)  # the user can leave
+                await wait_until(run.done)
+
+            await run_with(session, lambda text: None, script)
+
+        await self._blocks(launcher, next_block)
+
+    async def test_shown_by_the_blocks_handler_escape_answers_it(self):
+        launcher = Dialog("Launcher", "What now?")
+        results: list[Any] = []
+
+        async def next_block(session: ThinkingPromptSession, inp: PipeInput) -> None:
+            async def handler(text: str) -> None:
+                results.append(await session.show_dialog(launcher))
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("menu" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
+        await self._blocks(launcher, next_block)
+
+    async def test_work_the_blocks_handler_starts_answers_it(self):
+        """An auto-dismiss the handler starts as it shows the launcher
+        again is the block's own work, not the earlier show's."""
+        launcher = Dialog("Launcher", "What now?")
+        results: list[Any] = []
+
+        async def next_block(session: ThinkingPromptSession, inp: PipeInput) -> None:
+            async def handler(text: str) -> None:
+                async def dismiss() -> None:
+                    await wait_until(lambda: dialog_rendered(session))
+                    launcher.set_result("timed out")
+
+                dismissing = asyncio.ensure_future(dismiss())
+                results.append(await session.show_dialog(launcher))
+                await dismissing
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("menu" + ENTER)
+                await wait_until(lambda: results == ["timed out"])
+
+            await run_with(session, handler, script)
+
+        await self._blocks(launcher, next_block)
+
+    async def test_a_button_of_its_own_body_answers_it(self):
+        """A prompt_toolkit Button in a custom body runs its handler as a
+        key's: shown again, its set_result() answers the show that's open."""
+        launcher = Dialog("Launcher")
+        launcher.body = Button("Details", handler=lambda: launcher.set_result("details"))
+        results: list[Any] = []
+
+        async def next_block(session: ThinkingPromptSession, inp: PipeInput) -> None:
+            async def handler(text: str) -> None:
+                results.append(await session.show_dialog(launcher))
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("menu" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ENTER)  # Details has the focus: the body's first
+                await wait_until(lambda: results == ["details"])
+
+            await run_with(session, handler, script)
+
+        await self._blocks(launcher, next_block, to_start=TAB + ENTER)
+
+
 class TestDialogLifetime:
     """A dialog lives only as long as the app that can answer it."""
 

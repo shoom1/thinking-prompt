@@ -58,7 +58,7 @@ from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.styles import BaseStyle, DynamicStyle, Style, merge_styles
 
-from ._scopes import KeyGate, PromptScope, Scope
+from ._scopes import KeyGate, PromptScope, Scope, context_without_scopes
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .app_info import AppInfo
 from .display import Display
@@ -1666,7 +1666,13 @@ class ThinkingPromptSession:
             self._typeahead = _keys_waiting(self.app.input)
             started.set()
 
-        run = asyncio.ensure_future(self.app.run_async(pre_run=pre_run))
+        # The app's task starts with no dialog's scopes, whoever enters
+        # the block: a task a dialog's button started runs under that
+        # show, and the app handles each key in a copy of this context.
+        # Carried there, that show made the dialog's own Escape and
+        # buttons, shown again, count as late work from it.
+        run = context_without_scopes().run(
+            asyncio.ensure_future, self.app.run_async(pre_run=pre_run))
         run.add_done_callback(self._app_stopped)
         self._app_run = run
         waiting = asyncio.ensure_future(started.wait())
@@ -2062,7 +2068,11 @@ class ThinkingPromptSession:
             # When the app stops first (Ctrl+D, exit()), the loop ends by
             # itself: _app_stopped cancels a running handler (once: its
             # cleanup runs to the end) and wakes the prompt with EOFError.
-            loop = asyncio.ensure_future(self._input_loop(effective_handler))
+            # Its task starts with no dialog's scopes too: the handlers it
+            # runs, and their queries, are the session's work, not that of
+            # a show whose button started the task entering the block.
+            loop = context_without_scopes().run(
+                asyncio.ensure_future, self._input_loop(effective_handler))
             try:
                 # wait() rather than await: run_async()'s own cancellation
                 # propagates, and the finally passes it on to the loop.
