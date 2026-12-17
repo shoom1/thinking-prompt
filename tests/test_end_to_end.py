@@ -225,6 +225,30 @@ def at_own_draw(
     app.after_render += after_render
 
 
+def keys_after_own_draw(
+    session: ThinkingPromptSession, inp: PipeInput, steps: list[tuple[float, str]]
+) -> None:
+    """Once: send each step's keys its seconds after the loop turn that
+    follows the first render showing the open dialog."""
+    app = session.app
+    scheduled = False
+
+    def start() -> None:
+        app.after_render.remove_handler(after_render)  # (see at_own_draw)
+        loop = asyncio.get_running_loop()
+        for at, keys in steps:
+            loop.call_later(at, inp.send_text, keys)
+
+    def after_render(_: Any) -> None:
+        nonlocal scheduled
+        if scheduled or not dialog_rendered(session):
+            return
+        scheduled = True
+        asyncio.get_running_loop().call_soon(start)
+
+    app.after_render += after_render
+
+
 def inline_open(session: ThinkingPromptSession) -> bool:
     dm = session._dialog_manager
     return dm is not None and dm.inline_view is not None
@@ -2522,6 +2546,43 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    @pytest.mark.parametrize("steps", [
+        [(0.2, ESCAPE), (0.5, UP), (0.75, ENTER)],
+        [(0.2, ESCAPE), (0.5, "x")],
+    ], ids=["escape-up-enter", "escape-letter"])
+    async def test_an_escape_while_it_settles_is_a_key_read_at_once(
+        self, monkeypatch: pytest.MonkeyPatch, placement: str, steps: list[tuple[float, str]]
+    ):
+        """Review 6 finding 2 (q09, q06): the terminal held a lone Escape
+        0.5 s, and the dialog saw no key meanwhile. It became available
+        with the Escape unseen; the Escape came with the next key, and
+        they answered it (Escape, Up, Enter: Yes; Escape and a letter: No).
+        While a dialog is open the hold is short: the Escape is read at
+        once, and restarts the wait. (The real quiet time, 0.4 s: under
+        0.3 s no timing leaves 0.1 s on each side.)"""
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", 0.4)
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            keys_after_own_draw(session, inp, steps)
+            answers.append(await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?"))
+
+        with piped_session(dialog_placement=placement) as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await counter.reaches(len("go" + ENTER) + len(steps), timeout=3)
+                await wait_until(lambda: not session.app.key_processor.key_buffer)
+                assert answers == []
+                assert dialog_open(session)
+                await asyncio.sleep(0.4 * 1.5)  # the user reads it, answers
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
     async def test_ctrl_c_still_stops_the_query(self):
         ended: list[str] = []
 
@@ -2729,21 +2790,15 @@ class TestDialogEscape:
 
             await run_with(session, handler, script)
 
-    @pytest.mark.parametrize(("placement", "gap"), [
-        ("box", 0.15), ("box", 0.30), ("box", 0.45), ("box", 0.70), ("inline", 0.15), ("inline", 0.70),
-    ])
-    async def test_a_second_escape_soon_after_the_first_keeps_the_form(
-        self, quiet_time: float, placement: str, gap: float, monkeypatch: pytest.MonkeyPatch
-    ):
-        """R5-5 (p06): an Escape pressed before the first one visibly ended the edit discarded the form.
-        (The first ends the edit about 0.55 s after it's pressed: the input
-        holds it 0.5 s, then prompt_toolkit waits for an Alt key's rest. A
-        second one 0.70 s after the first runs with the real quiet time,
-        0.4 s: pressed 0.25 s before the dialog settles, not 0.15 s.)"""
-        if gap == 0.70:
-            quiet_time = 0.4
-            monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", quiet_time)
+    async def _escape_in_an_edit_then(
+        self, placement: str, quiet_time: float, keys: list[tuple[float, str]]
+    ) -> bool:
+        """A form whose name is being edited ("ann" to "annzzz"): Escape
+        drops the edit, then each of ``keys`` comes its seconds after the
+        one before. Whether the form was still open after them (then
+        closed with Escape after a pause)."""
         results: list[Any] = []
+        kept: list[bool] = []
         dialog = Dialog(
             "Settings",
             fields=[TextField("n", "Name", default="ann"), TextField("c", "City", default="x")],
@@ -2760,6 +2815,8 @@ class TestDialogEscape:
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("go" + ENTER)
                 await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
                 await asyncio.sleep(quiet_time * 1.5)  # the user reads it
                 inp.send_text(ENTER)  # edit the name
                 await wait_until(lambda: dialog._is_editing())
@@ -2767,19 +2824,46 @@ class TestDialogEscape:
                 await asyncio.sleep(0.5)  # the user reads what they typed
                 mark = counter.count
                 inp.send_text(ESCAPE)  # drop the edit
-                await asyncio.sleep(gap)
-                inp.send_text(ESCAPE)  # nothing happened yet: again
-                await counter.reaches(mark + 2, timeout=3)
+                for gap, key in keys:
+                    await asyncio.sleep(gap)
+                    inp.send_text(key)
+                await counter.reaches(mark + 1 + len(keys), timeout=3)
                 # Read, an Escape waits for an Alt key's rest before its binding runs.
                 await wait_until(lambda: not session.app.key_processor.key_buffer)
-                assert dialog_open(session)
                 assert not dialog._is_editing()
                 assert dialog.values["n"] == "ann"
-                await asyncio.sleep(quiet_time * 1.5)
-                inp.send_text(ESCAPE)
+                # Answered, it's closed at once (its slot is freed a turn later).
+                kept.append(opening.is_open)
+                if kept[0]:
+                    await asyncio.sleep(quiet_time * 1.5)
+                    inp.send_text(ESCAPE)
                 await wait_until(lambda: results == [None])
 
             await run_with(session, handler, script)
+        return kept[0]
+
+    @pytest.mark.parametrize(("placement", "gap", "quiet"), [
+        ("box", 0.15, 0.3), ("box", 0.25, 0.3), ("inline", 0.15, 0.3), ("inline", 0.25, 0.3),
+        ("box", 0.35, 0.4),
+    ])
+    async def test_a_second_escape_soon_after_the_first_keeps_the_form(
+        self, monkeypatch: pytest.MonkeyPatch, placement: str, gap: float, quiet: float
+    ):
+        """R5-5 (p06): an Escape pressed before the first one visibly ended
+        the edit discarded the form. The first ends the edit about 0.1 s
+        after it's pressed (the terminal holds it 0.05 s at a dialog, then
+        prompt_toolkit waits 0.05 s for an Alt key's rest); a second one
+        within the quiet time after that is dropped. (0.35 s with the real
+        quiet time, 0.4 s.)"""
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", quiet)
+        assert await self._escape_in_an_edit_then(placement, quiet, [(gap, ESCAPE)])
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_a_second_escape_after_a_pause_closes_the_form(self, quiet_time: float, placement: str):
+        """Guard: the second Escape is dropped only soon after the edit
+        ends. Pressed 0.8 s after the first, when the user has seen the
+        edit gone, it closes the form."""
+        assert not await self._escape_in_an_edit_then(placement, quiet_time, [(0.8, ESCAPE)])
 
     async def test_an_enter_soon_after_an_edit_ends_doesnt_reopen_it(self, quiet_time: float):
         """An edit kept with Enter, then Enter again at once (one too many):
@@ -2881,45 +2965,82 @@ class TestDialogEscape:
 
             await run_with(session, handler, script)
 
-    @pytest.mark.parametrize("way_out", ["the block ends", "the app can't start", "cancelled as it starts"])
-    async def test_the_input_is_left_as_it_was_after_the_block(self, way_out: str):
-        """Review Focus 2: the key gate watches the session's input while the
-        block runs (KeyGate.watch: the keys it held), and leaves it as it
-        was, whichever way the block ends."""
+    async def test_the_terminal_lets_a_lone_escape_go_at_once_while_a_dialog_is_open(self):
+        """The terminal holds a lone Escape (it may start a sequence) for
+        the app's ttimeoutlen, 0.5 s; a dialog's settling didn't see it
+        meanwhile. While a dialog is open the hold is 0.05 s, and once it
+        closes, the app's own again."""
         with piped_session() as (session, inp):
-            if way_out == "the block ends":
+            usual = session.app.ttimeoutlen
+
+            async def script(run: asyncio.Task[None]) -> None:
+                loop = asyncio.get_running_loop()
+                shown = asyncio.ensure_future(session.yes_no_dialog("Approve", "Sure?"))
+                await wait_until(lambda: dialog_rendered(session))
+                sent = loop.time()
+                inp.send_text(ESCAPE)
+                assert await asyncio.wait_for(shown, timeout=2) is False
+                assert loop.time() - sent < 0.3
+                assert session.app.ttimeoutlen == usual
+
+            await run_with(session, lambda text: None, script)
+
+    async def test_an_input_whose_flush_keys_cant_be_set_runs_the_session(self):
+        """Review 6 finding 5: the key gate replaced the input's flush_keys
+        for the block. An input whose flush_keys can't be set (a wrapper's
+        read-only property) failed the block's entry with the app left
+        running, and the next `async with` raised "already running". The
+        session leaves the input alone: both blocks run, with a dialog."""
+        from prompt_toolkit.input import Input
+
+        class Wrapped(Input):
+            def __init__(self, inner: PipeInput) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._inner, name)
+
+            @property
+            def flush_keys(self) -> Any:  # type: ignore[override]
+                return self._inner.flush_keys
+
+            @property
+            def closed(self) -> bool:
+                return self._inner.closed
+
+            def fileno(self) -> int:
+                return self._inner.fileno()
+
+            def typeahead_hash(self) -> str:
+                return self._inner.typeahead_hash()
+
+            def read_keys(self) -> Any:
+                return self._inner.read_keys()
+
+            def raw_mode(self) -> Any:
+                return self._inner.raw_mode()
+
+            def cooked_mode(self) -> Any:
+                return self._inner.cooked_mode()
+
+            def attach(self, callback: Callable[[], None]) -> Any:
+                return self._inner.attach(callback)
+
+            def detach(self) -> Any:
+                return self._inner.detach()
+
+            def close(self) -> None:
+                self._inner.close()
+
+        with create_pipe_input() as pipe, create_app_session(input=Wrapped(pipe), output=DummyOutput()):
+            session = ThinkingPromptSession()
+            for _ in range(2):
                 async with session:
-                    assert "flush_keys" in vars(inp)  # watched
-            elif way_out == "the app can't start":
-
-                async def failing(**kwargs: Any) -> None:
-                    assert "flush_keys" in vars(inp)
-                    raise RuntimeError("no terminal")
-
-                session.app.run_async = failing  # type: ignore[method-assign]
-                with pytest.raises(RuntimeError, match="no terminal"):
-                    async with session:
-                        pass
-            else:
-                called = asyncio.Event()
-
-                async def stuck(**kwargs: Any) -> None:
-                    called.set()
-                    await asyncio.Event().wait()  # it never starts
-
-                session.app.run_async = stuck  # type: ignore[method-assign]
-
-                async def block() -> None:
-                    async with session:
-                        pass
-
-                entering = asyncio.ensure_future(block())
-                await asyncio.wait_for(called.wait(), timeout=2)
-                assert "flush_keys" in vars(inp)
-                entering.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(entering, timeout=2)
-            assert "flush_keys" not in vars(inp)
+                    shown = asyncio.ensure_future(session.yes_no_dialog("Approve", "Sure?"))
+                    await wait_until(lambda: dialog_rendered(session))
+                    pipe.send_text(ENTER)
+                    assert await asyncio.wait_for(shown, timeout=2) is True
+                assert not session.app.is_running
 
 
 class TestDialogsEndToEnd:

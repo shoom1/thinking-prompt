@@ -3,8 +3,6 @@ dialog's opening."""
 from __future__ import annotations
 
 import asyncio
-import itertools
-import time
 from collections import deque
 from types import SimpleNamespace
 
@@ -143,11 +141,9 @@ async def test_an_opening_is_available_a_quiet_time_after_its_first_draw(monkeyp
     opening.drawn(itself=True)
     assert opening.shown
     assert opening.state is State.ENTERED
-    before = time.monotonic()
     await asyncio.sleep(0.15)
     assert opening.state is State.AVAILABLE
     assert opening.is_open
-    assert opening.available_since is not None and opening.available_since >= before
 
 
 async def test_a_key_read_while_it_settles_restarts_the_quiet_time(monkeypatch):
@@ -174,22 +170,20 @@ async def test_a_key_read_before_the_first_draw_starts_nothing(monkeypatch):
 
 async def test_a_notice_drawn_in_its_place_starts_nothing(monkeypatch):
     """A render that drew a notice (or prompt_toolkit's "Window too small")
-    in its place isn't its draw: the notice's time is kept, from the first
-    such render on, and its first draw as itself clears it."""
+    in its place isn't its draw: a notice is shown until its first draw as
+    itself."""
     monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.05)
     opening = _opening()
-    before = time.monotonic()
     opening.drawn(itself=False)
-    since = opening.notice_since
-    assert since is not None and since >= before
+    assert opening.notice_shown
     assert not opening.shown
     assert not opening._timer.running
     opening.drawn(itself=False)
-    assert opening.notice_since == since  # still the first one's
+    assert opening.notice_shown
     await asyncio.sleep(0.1)
     assert opening.state is State.ENTERED
     opening.drawn(itself=True)
-    assert opening.notice_since is None
+    assert not opening.notice_shown
     assert opening.shown
     await asyncio.sleep(0.15)
     assert opening.state is State.AVAILABLE
@@ -213,7 +207,6 @@ async def test_a_notice_after_its_draw_drops_it_back(monkeypatch):
     available.drawn(itself=False)
     assert available.state is State.ENTERED
     assert not available.shown
-    assert available.available_since is None
     available.drawn(itself=True)
     assert available.shown and available._timer.running
     assert available.state is State.ENTERED
@@ -228,7 +221,7 @@ async def test_a_draw_once_it_is_closed_changes_nothing():
     opening.answer("x")
     opening.drawn(itself=False)
     assert opening.state is State.UNAVAILABLE
-    assert opening.notice_since is None
+    assert not opening.notice_shown
     assert opening.shown
 
 
@@ -239,9 +232,9 @@ def _drops(opening: Opening, key: Keys | str) -> bool:
     return gate.drops()
 
 
-async def test_under_a_notice_only_an_escape_pressed_since_gets_through():
-    """The notice says Esc cancels: an Escape pressed since it was drawn
-    reaches an escapable dialog. Any other key, an Escape pressed before it
+async def test_under_a_notice_only_an_escape_gets_through():
+    """The notice says Esc cancels: an Escape read under it reaches an
+    escapable dialog. Any other key, an Escape at a dialog not drawn yet
     (typing going on), or one at a dialog that ignores Escape is dropped."""
     never_drawn = _opening()
     assert _drops(never_drawn, Keys.Escape)
@@ -251,8 +244,6 @@ async def test_under_a_notice_only_an_escape_pressed_since_gets_through():
     assert not _drops(noticed, Keys.Escape)
     for key in (Keys.ControlM, Keys.Right, Keys.Tab, "y", " "):
         assert _drops(noticed, key), key
-    noticed.notice_since = time.monotonic() + 60  # the Escape came before it
-    assert _drops(noticed, Keys.Escape)
 
     dialog = Dialog("Q", "Sure?", [ButtonConfig("OK", result=True)], escapable=False)
     stuck = Opening(dialog, None, asyncio.get_running_loop())
@@ -314,154 +305,27 @@ async def test_its_exit_is_final():
     assert opening.state is State.EXITED
 
 
-class _HoldingInput:
-    """An input that held ``keys`` and releases them at its flush."""
-
-    def __init__(self, *keys: KeyPress) -> None:
-        self._keys = list(keys)
-
-    def flush_keys(self) -> list[KeyPress]:
-        return self._keys
-
-
-async def test_an_escape_the_input_didnt_hold_is_judged_by_its_read_time():
-    """Review Focus 1: a Windows console delivers Escape at once (no flush):
-    it was pressed when it was read. One the input held (a lone Escape,
-    released ttimeoutlen later through flush_keys()) was pressed that long
-    before its read: before the dialog became available, it's dropped (G4)."""
-    esc = KeyPress(Keys.Escape)
-    processor = SimpleNamespace(key_buffer=[esc], input_queue=deque())
-    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
-    opening = Opening(Dialog("T", "B", [ButtonConfig("OK")]), None, asyncio.get_running_loop())
-    opening.shown = True
-    opening.state = State.AVAILABLE
-    opening.available_since = time.monotonic() - 0.1
-    gate = KeyGate(app, lambda: opening)  # type: ignore[arg-type]
-    assert gate.drops() is False
-
-    esc2 = KeyPress(Keys.Escape)
-    held = _HoldingInput(esc2)
-    gate.watch(held)  # type: ignore[arg-type]
-    assert held.flush_keys() == [esc2]
-    processor.key_buffer = [esc2]
-    assert gate.drops() is True  # held: pressed 0.5 s before its read
-
-    gate.unwatch(held)  # type: ignore[arg-type]
-    assert "flush_keys" not in vars(held)
-
-
-def _available_opening(since: float) -> Opening:
-    """An opening drawn and available since ``since``."""
-    opening = Opening(Dialog("T", "B", [ButtonConfig("OK")]), None, asyncio.get_running_loop())
-    opening.shown = True
-    opening.state = State.AVAILABLE
-    opening.available_since = since
-    return opening
-
-
-async def test_only_an_escape_the_input_held_is_judged_by_its_press_time():
-    """The input holds only a lone Escape (it may start a sequence). A
-    Windows pipe's flush_keys() also returns keys sent but not read yet: an
-    Enter from it, judged pressed ttimeoutlen before its read, was dropped
-    at a dialog available 0.1 s before."""
-    enter = KeyPress(Keys.ControlM)
-    processor = SimpleNamespace(key_buffer=[enter], input_queue=deque())
-    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
-    gate = KeyGate(app, lambda: _available_opening(time.monotonic() - 0.1))  # type: ignore[arg-type]
-    flushed = _HoldingInput(enter)
-    gate.watch(flushed)  # type: ignore[arg-type]
-    assert flushed.flush_keys() == [enter]
-    assert gate.drops() is False
-
-
-async def test_an_escape_read_with_a_cursor_reply_was_held():
-    """vt100: a lone Escape the terminal held, then a cursor reply, are read
-    together (Escape, CPRResponse), not from flush_keys(). The Escape was
-    still pressed ttimeoutlen before its read: judged by its read time, a
-    second Escape that answered what wasn't on screen closed the form."""
-    esc = KeyPress(Keys.Escape)
-    reply = KeyPress(Keys.CPRResponse, "\x1b[5;1R")
-    processor = SimpleNamespace(key_buffer=[esc], input_queue=deque([reply]))
-    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
-    opening = _available_opening(time.monotonic() - 0.1)
-    assert KeyGate(app, lambda: opening).drops() is True  # type: ignore[arg-type]
-
-    alone = SimpleNamespace(key_buffer=[esc], input_queue=deque())
-    app_alone = SimpleNamespace(key_processor=alone, ttimeoutlen=0.5)
-    assert KeyGate(app_alone, lambda: opening).drops() is False  # type: ignore[arg-type]
-
-
-def test_unwatch_gives_the_input_back_its_own_flush_keys():
-    """An input with a flush_keys of its own (wrapped by someone else)
-    gets it back."""
-    esc = KeyPress(Keys.Escape)
-    inp = _HoldingInput()
-    own = lambda: [esc]  # noqa: E731
-    inp.flush_keys = own  # type: ignore[method-assign]
-    gate = KeyGate(SimpleNamespace(), lambda: None)  # type: ignore[arg-type]
-    gate.watch(inp)  # type: ignore[arg-type]
-    assert inp.flush_keys() == [esc]
-    nothing_queued = SimpleNamespace(input_queue=deque())
-    assert gate._held(esc, nothing_queued)
-    gate.unwatch(inp)  # type: ignore[arg-type]
-    assert vars(inp)["flush_keys"] is own
-    assert not gate._held(esc, nothing_queued)
-
-
-def _clock(start: float = 1000.0) -> SimpleNamespace:
-    """A stand-in for _scopes' time module: each read of the clock is 1 ms
-    later than the one before."""
-    ticks = itertools.count(start, 0.001)
-    return SimpleNamespace(monotonic=lambda: next(ticks))
-
-
 @pytest.mark.parametrize("quiet", [0.0, 0.3], ids=["the suite's quiet time", "a real one"])
 async def test_the_key_that_finds_an_edit_ended_is_judged_after_that_end(monkeypatch, quiet):
     """An Escape ends an edit when prompt_toolkit's wait for an Alt key's
     rest is over; a key read before the draw that shows the edit gone finds
     it ended. Judged against the settling that end starts, a Down moves,
-    whatever the quiet time: under the suite's 0, judged against an
-    availability set during its own decision, it was dropped."""
+    whatever the quiet time."""
     monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", quiet)
-    monkeypatch.setattr(_scopes, "time", _clock())
     dialog = Dialog("T", "B", [ButtonConfig("OK")])
     opening = Opening(dialog, None, asyncio.get_running_loop())
     opening.shown = True
     opening.state = State.AVAILABLE
-    opening.available_since = 999.0
     opening.editing = True  # an edit was on top...
     monkeypatch.setattr(dialog, "_is_editing", lambda: False)  # ...and has just ended
     processor = SimpleNamespace(key_buffer=[KeyPress(Keys.Down)], input_queue=deque())
-    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
-    gate = KeyGate(app, lambda: opening)  # type: ignore[arg-type]
+    gate = KeyGate(SimpleNamespace(key_processor=processor), lambda: opening)  # type: ignore[arg-type]
     try:
         assert gate.drops() is False
         assert not opening.editing
         assert opening.state is (State.AVAILABLE if quiet == 0 else State.ENTERED)
     finally:
         opening.exit()
-
-
-async def test_a_held_keys_press_time_allows_for_the_clocks_tick(monkeypatch):
-    """Windows, Python 3.10-3.12: the monotonic clock ticks every 15.625 ms,
-    and asyncio runs a timer up to a tick early, so the input's ttimeoutlen
-    wait can end a tick before ttimeoutlen has passed since the read. A
-    lone Escape read as the dialog became available, released 10 ms early,
-    was judged pressed before it."""
-    monkeypatch.setattr(_scopes, "_CLOCK_TICK", 0.015625)
-    monkeypatch.setattr(_scopes, "time", SimpleNamespace(monotonic=lambda: 1000.0 + 0.5 - 0.010))
-    esc = KeyPress(Keys.Escape)
-    processor = SimpleNamespace(key_buffer=[esc], input_queue=deque())
-    app = SimpleNamespace(key_processor=processor, ttimeoutlen=0.5)
-    opening = Opening(Dialog("T", "B", [ButtonConfig("OK")]), None, asyncio.get_running_loop())
-    opening.shown = True
-    opening.state = State.AVAILABLE
-    opening.available_since = 1000.0
-    gate = KeyGate(app, lambda: opening)  # type: ignore[arg-type]
-    held = _HoldingInput(esc)
-    gate.watch(held)  # type: ignore[arg-type]
-    held.flush_keys()
-    assert gate.drops() is False
 
 
 async def test_a_dialog_whose_result_is_set_takes_no_keys():

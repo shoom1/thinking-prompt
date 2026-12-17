@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import enum
-import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -20,7 +19,6 @@ from prompt_toolkit.keys import Keys
 
 if TYPE_CHECKING:
     from prompt_toolkit.application import Application
-    from prompt_toolkit.input import Input
 
     from .dialog import Dialog
 
@@ -32,15 +30,6 @@ S = TypeVar("S", bound="Scope")
 # Nobody answers what they haven't seen (an approval opening as the user
 # types on would take a Space or Enter).
 _SETTLE_SECONDS = 0.4
-
-# The clock's tick. A key the input held is judged pressed ttimeoutlen
-# before it's delivered: the input's wait before it lets the key go. But
-# asyncio runs a timer up to a tick early, so that wait can end a tick
-# short. On Windows with Python 3.10-3.12 the tick is 15.625 ms
-# (GetTickCount64): an Escape read with the dialog's draw was judged
-# pressed before it, and dropped. A held key's press time allows for one
-# tick: the clock's own resolution, not a timing setting.
-_CLOCK_TICK = time.get_clock_info("monotonic").resolution
 
 # Keys a dialog lets through while it settles: Ctrl+C stops the query (and the
 # dialog with it), the rest aren't typing.
@@ -60,8 +49,9 @@ _MOVING_KEYS = frozenset({
 # Keys that, read with an Escape before them, make an Alt key, not typing:
 # xterm sends Alt+arrow as one sequence, read as Escape and the arrow.
 # Escape and a letter may be typing right after an Escape (the terminal
-# holds a lone Escape 0.5 s, and keys typed meanwhile come with it): that
-# stays Escape, the safe answer.
+# holds a lone Escape for the app's ttimeoutlen, 0.05 s while a dialog is
+# open, and keys typed meanwhile come with it): that stays Escape, the
+# safe answer.
 _ALT_KEYS = frozenset({
     Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
     Keys.PageUp, Keys.PageDown, Keys.Delete, Keys.Insert,
@@ -185,9 +175,8 @@ class Opening(Scope):
         # The last render drew it as itself; and some render did.
         self.shown = False
         self.ever_shown = False
-        # When a notice began standing in for it (None: none does).
-        self.notice_since: float | None = None
-        self.available_since: float | None = None
+        # A notice stands in for it: the last render drew one in its place.
+        self.notice_shown = False
         # A field edit in it is on top (follow_edit).
         self.editing = False
 
@@ -195,24 +184,21 @@ class Opening(Scope):
         """After each render while it's open. Its first draw as itself
         starts the quiet time. A render that drew something else in its
         place (a box's "Terminal too small" notice, prompt_toolkit's "Window
-        too small") isn't its draw: the notice's time is kept, from its
-        first render on, and a dialog drawn before drops back to not shown
-        (only Escape gets through); it settles anew at its next draw as
-        itself."""
+        too small") isn't its draw: a notice is shown, and a dialog drawn
+        before drops back to not shown (only Escape gets through); it
+        settles anew at its next draw as itself."""
         if not self.is_open:
             return
         if itself:
-            self.notice_since = None
+            self.notice_shown = False
             if not self.shown:
                 self.shown = self.ever_shown = True
                 self._timer.restart()
             return
-        if self.notice_since is None:
-            self.notice_since = time.monotonic()
+        self.notice_shown = True
         if self.shown or self.state is State.AVAILABLE:
             self.shown = False
             self.state = State.ENTERED
-            self.available_since = None
             self._timer.cancel()
 
     def key_read(self) -> None:
@@ -239,7 +225,6 @@ class Opening(Scope):
         Enter too many, answered what wasn't on screen."""
         if self.is_open and self.shown:
             self.state = State.ENTERED
-            self.available_since = None
             self._timer.restart()
 
     def answer(self, value: Any) -> None:
@@ -257,7 +242,6 @@ class Opening(Scope):
     def _quiet(self) -> None:
         if self.state is State.ENTERED and self.shown:
             self.state = State.AVAILABLE
-            self.available_since = time.monotonic()
 
     def _result_set(self, _future: object) -> None:
         if self.state is not State.EXITED:
@@ -329,11 +313,6 @@ class KeyGate:
         # several times per key.
         self._decided: tuple[KeyPress, bool] | None = None
         self._dropped_tails: list[KeyPress] = []
-        # The keys the input held, from its last flush (watch); the
-        # flush_keys watch() gave the input, and the one of its own it had.
-        self._held_keys: list[KeyPress] = []
-        self._flush_keys: Callable[[], list[KeyPress]] | None = None
-        self._own_flush_keys: Callable[[], list[KeyPress]] | None = None
 
     def drops(self) -> bool:
         processor = self._app.key_processor
@@ -344,13 +323,11 @@ class KeyGate:
             return self._decided[1]
         top = self._top()
         if isinstance(top, Opening):
-            # Before the read time is taken: a key read before the draw that
-            # shows an edit gone (an Escape ended it on the wait for an Alt
-            # key's rest) finds the edit ended, and is judged against the
-            # settling that end starts, not an availability set after it
-            # was read (at once, under a quiet time of 0).
+            # A key read before the draw that shows an edit gone (an Escape
+            # ended it on the wait for an Alt key's rest) finds the edit
+            # ended, and is judged against the settling that end starts.
             top.follow_edit()
-        drop = self._decide(head, self._tail(head, processor), time.monotonic())
+        drop = self._decide(head, self._tail(head, processor))
         self._decided = (head, drop)
         return drop
 
@@ -358,34 +335,6 @@ class KeyGate:
         """Clear the decisions: a dialog opens or closes."""
         self._decided = None
         self._dropped_tails = []
-
-    def watch(self, inp: Input) -> None:
-        """Keep the keys ``inp`` held, from each flush, for the session's
-        run. A key the input holds (a lone Escape: it may start a sequence,
-        and the terminal sends the rest at once) comes ttimeoutlen after
-        it was pressed, through Input.flush_keys() in
-        Application.flush_input; any other comes as it's read. Each flush
-        replaces the keys kept."""
-        flush_keys = inp.flush_keys
-
-        def flushing() -> list[KeyPress]:
-            keys = flush_keys()
-            self._held_keys = list(keys)
-            return keys
-
-        self._own_flush_keys = vars(inp).get("flush_keys")
-        inp.flush_keys = flushing  # type: ignore[method-assign]
-        self._flush_keys = flushing
-
-    def unwatch(self, inp: Input) -> None:
-        """Leave ``inp`` as it was before watch()."""
-        if self._flush_keys is not None and vars(inp).get("flush_keys") is self._flush_keys:
-            if self._own_flush_keys is None:
-                del inp.flush_keys
-            else:
-                inp.flush_keys = self._own_flush_keys  # type: ignore[method-assign]
-        self._flush_keys = self._own_flush_keys = None
-        self._held_keys = []
 
     def _tail(self, head: KeyPress, processor: Any) -> KeyPress | None:
         """The key read with an Escape (an Alt key): the next one queued,
@@ -396,32 +345,20 @@ class KeyGate:
         following: KeyPress = processor.input_queue[0]
         return None if following.key in _PASSED_KEYS else following
 
-    def _held(self, head: KeyPress, processor: Any) -> bool:
-        """Whether the input held ``head``: only a lone Escape is held. It
-        came from the last flush (a Windows pipe's flush returns keys not
-        read yet too: they weren't held), or with a key that isn't typing
-        after it (vt100 reads a held Escape and a cursor reply together)."""
-        if head.key != Keys.Escape:
-            return False
-        if any(head is key for key in self._held_keys):
-            return True
-        queue = processor.input_queue
-        return bool(queue) and queue[0].key in _PASSED_KEYS
-
-    def _decide(self, head: KeyPress, tail: KeyPress | None, now: float) -> bool:
+    def _decide(self, head: KeyPress, tail: KeyPress | None) -> bool:
         if any(head is t for t in self._dropped_tails):  # G6: the rest of a dropped Alt key
             self._dropped_tails = [t for t in self._dropped_tails if t is not head]
             return True
         if head.key in _PASSED_KEYS:  # G1: Ctrl+C, and what isn't typing
             return False
-        # G4: when it was pressed. A key the input held came ttimeoutlen
-        # late, give or take the clock's tick (_CLOCK_TICK).
-        held = self._held(head, self._app.key_processor)
-        pressed = now - self._app.ttimeoutlen + _CLOCK_TICK if held else now
+        # G4: a key is judged when it's read. The terminal holds a lone
+        # Escape the app's ttimeoutlen (it may start a sequence); while a
+        # dialog is open that's 0.05 s (DialogManager.show), so it's read
+        # as soon as any other key would be.
         top = self._top()
         drop = False
         if isinstance(top, Opening):
-            drop = self._at_dialog(top, head, pressed)
+            drop = self._at_dialog(top, head)
         elif isinstance(top, PromptScope):
             # G9: the prompt never drops typing; an Enter (or an Alt+Enter,
             # read with its Escape) doesn't end its hold.
@@ -431,7 +368,7 @@ class KeyGate:
             self._dropped_tails.append(tail)
         return drop
 
-    def _at_dialog(self, opening: Opening, head: KeyPress, pressed: float) -> bool:
+    def _at_dialog(self, opening: Opening, head: KeyPress) -> bool:
         if not opening.is_open:
             # G5: its result is set and the cleanup hasn't run: it takes
             # no key, a moving one included.
@@ -440,23 +377,18 @@ class KeyGate:
             # G3: not drawn as itself. Not drawn yet, every key is typing
             # going on; under a notice (a box's "Terminal too small", or
             # prompt_toolkit's "Window too small"), a key answers what isn't
-            # on screen. Only Escape gets through: pressed since the notice
-            # was drawn, on a dialog that takes it.
+            # on screen. Only Escape gets through, read under the notice,
+            # on a dialog that takes it.
             return not (
                 head.key == Keys.Escape
                 and opening.dialog.escapable
-                and opening.notice_since is not None
-                and pressed >= opening.notice_since
+                and opening.notice_shown
             )
         if opening.editing:
             # A field edit is on top: its keys are its own (Escape ends it).
             return False
         if opening.state is State.AVAILABLE:
-            # G4: a key pressed before it became available (a second Escape
-            # the input held while the first one ended an edit) answers
-            # what wasn't on screen.
-            since = opening.available_since
-            return since is not None and pressed < since
+            return False  # it takes every key
         # G3: drawn and settling. Each key read restarts the quiet time;
         # the keys that move go through.
         opening.key_read()

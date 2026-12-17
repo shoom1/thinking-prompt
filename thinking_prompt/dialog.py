@@ -91,9 +91,19 @@ logger = logging.getLogger(__name__)
 # How long prompt_toolkit waits, after an Escape, for the rest of an Alt key
 # (its timeoutlen) while a dialog is open; after other keys it keeps its own.
 # Escape starts the Alt keys: at its usual 1 s, Escape ended an edit 1.5 s
-# after it was pressed (the input's own 0.5 s to tell Escape from an escape
-# sequence comes first, and stays).
+# after it was pressed (the terminal's hold on it comes first,
+# _DIALOG_TTIMEOUTLEN).
 _DIALOG_TIMEOUTLEN = 0.05
+
+# How long the terminal holds a lone Escape (the app's ttimeoutlen, 0.5 s)
+# while a dialog is open: an Escape may start an escape sequence, whose
+# rest the terminal sends at once. Held 0.5 s, the dialog saw no key
+# meanwhile: its quiet time went on, and the Escape was judged when the
+# next key let it go. At a dialog it's a key like any other, read at once,
+# and the quiet time sees it. A sequence split more than 0.05 s apart (a
+# laggy link) reads as Escape and text: at a dialog, Escape is the safe
+# answer.
+_DIALOG_TTIMEOUTLEN = 0.05
 
 
 @dataclass(frozen=True)
@@ -806,8 +816,10 @@ class DialogManager:
         self._session = session
         # The open dialog's opening (None: no dialog is open).
         self._opening: Opening | None = None
-        # The app's own timeoutlen, put back when the dialog closes.
+        # The app's own timeoutlen and ttimeoutlen, put back when the
+        # dialog closes.
         self._app_timeoutlen = 0.0
+        self._app_ttimeoutlen = 0.0
         self._injected = False
         self._merged = False  # the dialogs' bindings merged with an app's own
         self._box = BoxPresenter(session)
@@ -936,10 +948,11 @@ class DialogManager:
 
     def _drop_pending_keys(self) -> None:
         """Keys pressed before the dialog existed aren't for it: drop the
-        ones still on their way. The terminal holds a lone Escape 0.5 s,
-        and the prompt then waits for the key of an Alt key: an Escape
-        pressed at the prompt just before closed the dialog. Replies to the
-        renderer's cursor requests go on."""
+        ones still on their way. The terminal holds a lone Escape (the
+        app's ttimeoutlen, 0.5 s, at the prompt), and the prompt then waits
+        for the key of an Alt key: an Escape pressed at the prompt just
+        before closed the dialog. Replies to the renderer's cursor requests
+        go on."""
         app = self._session.app
         processor = app.key_processor
         # The processor's keys came first (an Escape it holds for an Alt key).
@@ -1137,7 +1150,7 @@ class DialogManager:
         opening = dialog._prepare(self, placement)
         self._opening = opening
         self._session._gate.forget()
-        timeout_set = False
+        timeouts_set = False
         try:
             target: AnyContainer | None
             if placement == "box":
@@ -1151,7 +1164,11 @@ class DialogManager:
                 target = self._inline.open(dialog, self._box.root).focus
 
             self._app_timeoutlen = self._session.app.timeoutlen
-            timeout_set = True
+            self._app_ttimeoutlen = self._session.app.ttimeoutlen
+            # From the next read on: an Escape held from before the open is
+            # dropped just below.
+            self._session.app.ttimeoutlen = _DIALOG_TTIMEOUTLEN
+            timeouts_set = True
             self._drop_pending_keys()
             key_processor = self._session.app.key_processor
             key_processor.after_key_press += self._key_pressed
@@ -1187,8 +1204,9 @@ class DialogManager:
             # (Removing a handler that was never added does nothing.)
             self._session.app.key_processor.after_key_press -= self._key_pressed
             self._session.app.after_render -= self._after_render
-            if timeout_set:
+            if timeouts_set:
                 self._session.app.timeoutlen = self._app_timeoutlen
+                self._session.app.ttimeoutlen = self._app_ttimeoutlen
             # The slot and the dialog are free first: if taking it down
             # raises, later dialogs (this one too) can still be shown.
             opening.exit()

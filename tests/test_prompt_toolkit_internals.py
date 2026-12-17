@@ -60,46 +60,49 @@ def test_the_whole_text_parse_makes_the_same_fragments(monkeypatch, text: str, s
     assert _streamed(chunks) == incremental
 
 
-async def test_a_lone_escape_reaches_the_key_processor_through_flush_keys():
-    """The terminal holds a lone Escape (it may start a sequence): the
-    input releases it ttimeoutlen later, through Input.flush_keys() in
-    Application.flush_input. The key gate tells a key the input held by
-    finding it among what flush_keys() returned (KeyGate.watch)."""
+async def test_the_hold_on_a_lone_escape_is_the_ttimeoutlen_of_each_read():
+    """The terminal holds a lone Escape (it may start a sequence) until
+    Application.flush_input, scheduled app.ttimeoutlen after the read that
+    left it held: the attribute is read each time the flush is scheduled.
+    A dialog shortens it while it's open (DialogManager.show), on an app
+    that's running: the next lone Escape is held that long, and once it's
+    put back, the app's own again."""
     from prompt_toolkit.application import Application
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.key_binding import KeyBindings
-    from prompt_toolkit.key_binding.key_processor import KeyPress
-    from prompt_toolkit.keys import Keys
     from prompt_toolkit.layout import Layout, Window
     from prompt_toolkit.output import DummyOutput
 
-    escaped = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    escaped: list[float] = []
     kb = KeyBindings()
-    kb.add("escape")(lambda event: escaped.set())
-    flushed: list[list[KeyPress]] = []
+    kb.add("escape")(lambda event: escaped.append(loop.time()))
     with create_pipe_input() as inp:
-        flush_keys = inp.flush_keys
-
-        def recording() -> list[KeyPress]:
-            keys = flush_keys()
-            flushed.append(list(keys))
-            return keys
-
-        inp.flush_keys = recording  # type: ignore[method-assign]
         app: Application[None] = Application(
             layout=Layout(Window()), key_bindings=kb, input=inp, output=DummyOutput()
         )
+        assert app.ttimeoutlen == 0.5
         run = asyncio.ensure_future(app.run_async())
         try:
             async def running() -> None:
                 while not app.is_running:
                     await asyncio.sleep(0.01)
 
+            async def escape() -> float:
+                """Seconds from a lone Escape sent to its binding run."""
+                count = len(escaped)
+                sent = loop.time()
+                inp.send_text("\x1b")
+                while len(escaped) == count:
+                    await asyncio.sleep(0.005)
+                return escaped[-1] - sent
+
             await asyncio.wait_for(running(), timeout=2)
-            inp.send_text("\x1b")
-            await asyncio.wait_for(escaped.wait(), timeout=1.5)
+            app.ttimeoutlen = 0.05
+            assert await asyncio.wait_for(escape(), timeout=1.5) < 0.3
+            app.ttimeoutlen = 0.5
+            assert await asyncio.wait_for(escape(), timeout=1.5) >= 0.4
         finally:
             if not run.done():
                 app.exit()
             await asyncio.wait_for(run, timeout=2)
-    assert any(press.key == Keys.Escape for keys in flushed for press in keys)
