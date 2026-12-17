@@ -2753,11 +2753,15 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
-    async def test_a_right_dropped_at_a_settling_checkbox_restarts_the_quiet_time(self):
+    async def test_a_right_dropped_at_a_settling_checkbox_restarts_the_quiet_time(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
         """A key that changes the focused field's value is dropped as a key
-        that answers is, the quiet time starting again: a Right 0.25 s
-        after the draw, and the dialog still settles 0.15 s past the 0.3 s
-        it would have."""
+        that answers is, the quiet time starting again: a Right 0.4 s after
+        the draw, and 0.35 s after it's read the dialog still settles, past
+        the 0.6 s it would have. (A quiet time of 0.6 s leaves 0.15 s or
+        more on each side; at 0.3 s the Right came 0.05 s before it ended.)"""
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", 0.6)
         results: list[Any] = []
         dialog = Dialog(
             "Push",
@@ -2766,7 +2770,7 @@ class TestKeysTypedAsADialogOpens:
         )
 
         async def handler(text: str) -> None:
-            keys_after_own_draw(session, inp, [(0.25, RIGHT)])
+            keys_after_own_draw(session, inp, [(0.4, RIGHT)])
             results.append(await session.show_dialog(dialog))
 
         with piped_session() as (session, inp):
@@ -2777,7 +2781,7 @@ class TestKeysTypedAsADialogOpens:
                 await counter.reaches(len("go" + ENTER) + 1, timeout=3)  # then the Right
                 opening = dialog._opening
                 assert opening is not None
-                await asyncio.sleep(0.15)
+                await asyncio.sleep(0.35)
                 assert opening.state is scopes_module.State.ENTERED
                 assert dialog.values["force"] is False
                 await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
@@ -2960,8 +2964,8 @@ class TestKeysTypedAsADialogOpens:
 
 class TestTheReadmesHeadlessRecipe:
     """README, Dialogs: a headless test that types at a dialog waits for
-    its first draw, then 0.5 s, before a key that answers it; after a
-    field edit ends, 0.5 s again before an Escape. Followed as written,
+    its first draw, then 0.5 s, before a key that answers it; before an
+    Escape, 0.6 s after the key that ends a field edit. Followed as written,
     with the real 0.4 s. (Review 6 finding 6: "waits for it to be drawn,
     then 0.4 s" named no way to see the draw, and a sleep of 0.40 s after
     the call answered 0 of 5.)"""
@@ -3031,10 +3035,46 @@ class TestTheReadmesHeadlessRecipe:
                 await drawn.wait()
                 await asyncio.sleep(0.5)
                 pipe.send_text("\r" + "2" + "\r")  # edit the tag, type, keep it
-                await asyncio.sleep(0.5)  # after a field edit ends, 0.5 s again
+                await asyncio.sleep(0.6)  # after the key that ends a field edit, 0.6 s
                 pipe.send_text("\x1b")
                 await wait_until(lambda: results == [None])
                 assert dialog.values == {"tag": "v12"}
+                watchdog.cancel()
+
+            await run_with(session, handler, script)
+
+    async def test_an_escape_after_an_edit_an_escape_ended_waits_again(self):
+        """W2 review: an Escape ends an edit once the wait for the rest of
+        an Alt key is over, ~0.11 s after it's sent, and the 0.4 s count
+        from then: 0.5 s after it left ~0.04 s (0.45 s: the second Escape
+        was dropped)."""
+        results: list[Any] = []
+        dialog = Dialog("Deploy", fields=[TextField("tag", "Tag", default="v1")],
+                        buttons=[ButtonConfig("OK", result="ok")])
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            session = ThinkingPromptSession()
+
+            async def script(run: asyncio.Task[None]) -> None:
+                watchdog = self._watchdog()
+                drawn = asyncio.Event()
+
+                def on_render(app):  # type: ignore[no-untyped-def]
+                    if not app.layout.has_focus(DEFAULT_BUFFER):  # a dialog has the keys
+                        drawn.set()
+
+                session.app.after_render += on_render
+                pipe.send_text("deploy\r")  # your handler asks with a dialog
+                await drawn.wait()
+                await asyncio.sleep(0.5)
+                pipe.send_text("\r" + "2" + "\x1b")  # edit the tag, type, drop the edit
+                await asyncio.sleep(0.6)  # after the key that ends a field edit, 0.6 s
+                pipe.send_text("\x1b")
+                await wait_until(lambda: results == [None])
+                assert dialog.values == {"tag": "v1"}
                 watchdog.cancel()
 
             await run_with(session, handler, script)
