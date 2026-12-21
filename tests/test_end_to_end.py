@@ -3439,7 +3439,9 @@ class TestDialogEscape:
         results: list[Any] = []
 
         async def handler(text: str) -> None:
-            results.append(await session.show_dialog(self._dialog(placement=placement)))
+            results.append(await session.show_dialog(
+                    Dialog("Pick", "Choose", [ButtonConfig("OK", result="ok")], placement=placement)
+                ))
 
         with piped_session() as (session, inp):
 
@@ -3494,6 +3496,40 @@ class TestDialogEscape:
                 await wait_until(lambda: answers == [False])
 
             await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_ctrl_c_at_a_dialog_a_background_task_shows_leaves_it_open(self, placement: str):
+        """README, Dialogs: Ctrl+C cancels the running handler or query,
+        and a dialog it awaits with it; a dialog a background task shows
+        stays open, and the app keeps running. Escape then closes it."""
+        results: list[Any] = []
+        errors: list[BaseException] = []
+
+        async def ask() -> None:
+            try:
+                results.append(await session.show_dialog(
+                    Dialog("Pick", "Choose", [ButtonConfig("OK", result="ok")], placement=placement)
+                ))
+            except BaseException as exc:  # noqa: BLE001 - what the task ended with
+                errors.append(exc)
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                task = asyncio.create_task(ask())
+                await wait_until(lambda: dialog_rendered(session))
+                counter = KeyCounter(session)
+                inp.send_text(CTRL_C)
+                await counter.reaches(1)
+                await asyncio.sleep(0.2)
+                assert dialog_rendered(session) and not task.done()
+                assert not run.done()
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: results == [None])
+                assert errors == []
+                assert not run.done()
+
+            await run_with(session, lambda text: None, script)
 
     async def test_escape_twice_closes_it(self):
         results: list[Any] = []
