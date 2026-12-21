@@ -480,21 +480,21 @@ class Dialog:
         callback it registered: loop.call_later(), a future's
         add_done_callback()), it answers nothing (logged at debug level),
         so a check that finishes after the dialog closed can't answer its
-        next show. Other work (a custom widget's own handler, a thread or
-        run_in_executor(), even one a ButtonConfig handler starts) answers
-        whichever show is open; where a thread inherits its context
-        (Python 3.14's ``-X thread_inherit_context=1``, the free-threaded
-        build), a thread a handler starts, and a call_soon_threadsafe() it
-        makes, answer nothing once the show has closed. An executor's
-        threads keep the show that first started them, so a kept Dialog's
-        later shows get no answer from them. Give such work a new Dialog
-        each show.
+        next show.
 
         A thread must not call this itself: post it to the loop with
         ``loop.call_soon_threadsafe(dialog.set_result, value)``. Called in
         the thread, it answers only when something else wakes the loop, and
         in asyncio's debug mode it raises RuntimeError there and the dialog
-        can then not be answered, closed or cancelled.
+        can then not be answered, closed or cancelled. A result other work
+        (a custom widget's own handler, a thread or run_in_executor(), even
+        one a ButtonConfig handler starts) sets or posts answers whichever
+        show is open; where a thread inherits its context (Python 3.14's
+        ``-X thread_inherit_context=1``, the free-threaded build), a thread
+        a handler starts, and a call_soon_threadsafe() it makes, answer
+        nothing once the show has closed. An executor's threads keep the
+        show that first started them, so a kept Dialog's later shows get no
+        answer from them. Give such work a new Dialog each show.
 
         Args:
             value: The value to return from show_dialog().

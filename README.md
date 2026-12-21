@@ -572,21 +572,20 @@ If a `ButtonConfig` handler started the work as an asyncio task, its
 same `Dialog` is open again. This covers the tasks those tasks start,
 `asyncio.to_thread()`, and the loop callbacks a handler registers
 (`loop.call_later()`, a future's `add_done_callback()`, also one on a
-`run_in_executor()` future). Other work answers whichever
-show of the `Dialog` is open when it calls `set_result()`: a key handler
-of a widget of your own in the `body`, or a `threading.Thread` or
-`run_in_executor()`, even one a `ButtonConfig` handler starts. (Where a
-thread inherits its context, as in Python 3.14's
-`-X thread_inherit_context=1` and the free-threaded build, a thread a
-handler starts, and a `call_soon_threadsafe()` it makes, answer nothing
-once the show has closed. An executor's threads keep the show that first
-started them, so a kept `Dialog`'s later shows get no answer from them.)
-A thread must not call `set_result()`
+`run_in_executor()` future). A thread must not call `set_result()`
 itself: post it to the loop with
 `loop.call_soon_threadsafe(dialog.set_result, value)`. Called in the
 thread, it answers only when something else wakes the loop, and in
 asyncio's debug mode (`python -X dev`) it raises `RuntimeError` in the
 thread, after which the dialog can't be answered, closed or cancelled.
+A result a `threading.Thread` or `run_in_executor()` posts, or a key
+handler of a widget of your own in the `body` sets, answers whichever
+show of the `Dialog` is open, even when a `ButtonConfig` handler started
+the work. (Where a thread inherits its context, as in Python 3.14's
+`-X thread_inherit_context=1` and the free-threaded build, a thread a
+handler starts, and a `call_soon_threadsafe()` it makes, answer nothing
+once the show has closed. An executor's threads keep the show that first
+started them, so a kept `Dialog`'s later shows get no answer from them.)
 Give such work a new `Dialog` for each show.
 
 For a form, give the dialog
@@ -640,7 +639,7 @@ keys for the 0.4 s. Left and Right on a `CheckboxField` or `SelectField`
 change its value, so there they're ignored meanwhile too; elsewhere
 (between buttons, say) they move. A widget of your own in the `body`
 whose moving keys change its value (prompt_toolkit's
-`RadioList(select_on_focus=True)`, where Up and Down pick) does so while
+`RadioList(select_on_focus=True)`, from 3.0.52, where Up and Down pick) does so while
 the dialog settles: only the library's fields wait. This wait assumes
 asyncio's own event loop: under uvloop, a loop held up (by blocking code,
 say) can end it before keys already typed are read.
@@ -694,8 +693,8 @@ For a second dialog, call `drawn.clear()` right after the `send_text()`
 that answers the first, then wait again as above: `drawn` is still set
 from the first draw.
 
-Before an Escape, wait 0.6 s after the key that ends a field edit (Enter
-or Escape); other keys don't need it.
+Before an Escape, or an inline dialog's number key, wait 0.6 s after the
+key that ends a field edit (Enter or Escape); other keys don't need it.
 
 A `Dialog` needs something to take keyboard focus: a button, a field, or
 a focusable body (a `TextArea`, say). Otherwise `show_dialog()` raises
@@ -737,8 +736,9 @@ await session.show_dialog(Dialog("Pick", "Which one?", buttons, placement="inlin
 
 One cursor walks every row: ↑↓ move (Tab / Shift+Tab too), Enter runs the
 highlighted action, 1–9 run an action directly (not for 0.4 s after a
-field edit ends), Esc closes an escapable dialog. Fields are edited in place: ←→ change a selector, Enter opens a
-dropdown's menu, Space toggles a checkbox, Enter edits a text field.
+field edit ends), Esc closes an escapable dialog. Fields are edited in
+place: ←→ change a selector, Enter opens a dropdown's menu, Space toggles a
+checkbox, Enter edits a text field.
 
 Check, radio and choice lists show one option per line, in both styles:
 
@@ -962,11 +962,11 @@ cover private names (one leading `_`), the modules inside the package
 (import from `thinking_prompt` itself), the prompt_toolkit style classes
 the style fields are applied to (`to_style_dict()` lists them), or what's
 inside `session.app`: that's prompt_toolkit's `Application`, and the
-layout the session builds in it can change in any release. Two ways in
+layout the session builds in it can change in any release. Three ways in
 are covered: a key binding added to `session.app.key_bindings` works at
-the prompt, while a handler runs and in a dialog, and
+the prompt, while a handler runs and in a dialog;
 `session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` is the input line
-(see [Key Bindings](#key-bindings)). A third is `session.app.after_render`,
+(see [Key Bindings](#key-bindings)); and `session.app.after_render` is
 prompt_toolkit's event fired after each draw (see [Dialogs](#dialogs)).
 
 The texts the session prints and draws (hints, labels, its error lines)
