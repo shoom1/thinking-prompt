@@ -119,8 +119,7 @@ class Scope:
     """A target's lifetime for input. Subclasses extend exit() to cancel
     their timers."""
 
-    def __init__(self, owner: Scope | None = None) -> None:
-        self.owner = owner
+    def __init__(self) -> None:
         self.state = State.ENTERED
 
     @property
@@ -185,10 +184,9 @@ class Opening(Scope):
     def __init__(
         self,
         dialog: Dialog,
-        owner: Scope | None,
         loop: asyncio.AbstractEventLoop,
     ) -> None:
-        super().__init__(owner)
+        super().__init__()
         self.dialog = dialog
         self.future: asyncio.Future[Any] = loop.create_future()
         self.future.add_done_callback(self._result_set)

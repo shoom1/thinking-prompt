@@ -59,5 +59,5 @@ def idle_prompt(session: ThinkingPromptSession) -> None:
 def open_on(dialog: Dialog, loop: asyncio.AbstractEventLoop) -> asyncio.Future[Any]:
     """Give ``dialog`` an opening on ``loop``, as a show does, with no
     session: its buttons answer it. Returns the opening's future."""
-    dialog._opening = Opening(dialog, None, loop)
+    dialog._opening = Opening(dialog, loop)
     return dialog._opening.future

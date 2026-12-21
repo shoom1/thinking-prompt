@@ -129,7 +129,7 @@ def test_innermost_finds_the_nearest_of_a_kind():
 def _opening() -> Opening:
     """An opening of a dialog nobody shows, on the running loop."""
     dialog = Dialog("Q", "Sure?", [ButtonConfig("OK", result=True)])
-    return Opening(dialog, None, asyncio.get_running_loop())
+    return Opening(dialog, asyncio.get_running_loop())
 
 
 async def test_an_opening_is_available_a_quiet_time_after_its_first_draw(monkeypatch):
@@ -246,7 +246,7 @@ async def test_under_a_notice_only_an_escape_gets_through():
         assert _drops(noticed, key), key
 
     dialog = Dialog("Q", "Sure?", [ButtonConfig("OK", result=True)], escapable=False)
-    stuck = Opening(dialog, None, asyncio.get_running_loop())
+    stuck = Opening(dialog, asyncio.get_running_loop())
     stuck.drawn(itself=False)
     assert _drops(stuck, Keys.Escape)
 
@@ -313,7 +313,7 @@ async def test_the_key_that_finds_an_edit_ended_is_judged_after_that_end(monkeyp
     available: after an edit ends only an Escape waits."""
     monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", quiet)
     dialog = Dialog("T", "B", [ButtonConfig("OK")])
-    opening = Opening(dialog, None, asyncio.get_running_loop())
+    opening = Opening(dialog, asyncio.get_running_loop())
     opening.shown = True
     opening.state = State.AVAILABLE
     opening.editing = True  # an edit was on top...
@@ -346,7 +346,7 @@ def _edit_just_ended(monkeypatch: pytest.MonkeyPatch, quiet: float) -> tuple[Ope
     clock = _Clock()
     monkeypatch.setattr(_scopes, "time", clock)
     dialog = Dialog("T", "B", [ButtonConfig("OK")])
-    opening = Opening(dialog, None, asyncio.get_running_loop())
+    opening = Opening(dialog, asyncio.get_running_loop())
     opening.shown = True
     opening.state = State.AVAILABLE
     opening.editing = True

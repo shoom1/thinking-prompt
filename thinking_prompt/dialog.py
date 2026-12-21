@@ -64,7 +64,6 @@ from ._scopes import (
     Opening,
     State,
     call_in,
-    chain,
     innermost_opening_of,
 )
 from ._text import checked_fragments, drawn_text, format_exception_detail
@@ -585,7 +584,7 @@ class Dialog:
     def _prepare(self, manager: DialogManager, placement: Placement = "box") -> Opening:
         """Prepare the dialog for showing (called by DialogManager): the
         fields start afresh, from ``values=`` or their defaults. Returns
-        the new opening, owned by the scope the caller runs in."""
+        the new opening."""
         _check_shown(self.title, self.body, self.escapable)
         _check_parts(self.fields, self.buttons)
         _check_sizes(self)
@@ -594,10 +593,7 @@ class Dialog:
         # Once nothing above can raise: a dialog that fails to prepare
         # keeps no manager.
         self._manager = manager
-        scopes = chain()
-        self._opening = Opening(
-            self, scopes[-1] if scopes else None, asyncio.get_running_loop()
-        )
+        self._opening = Opening(self, asyncio.get_running_loop())
         return self._opening
 
 
