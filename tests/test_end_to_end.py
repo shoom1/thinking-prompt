@@ -2776,10 +2776,11 @@ class TestKeysTypedAsADialogOpens:
 
     async def _digit_after_an_edit(
         self, field: Field, steps: Callable[[ThinkingPromptSession, PipeInput, Dialog, KeyCounter], Awaitable[None]]
-    ) -> tuple[bool, dict[str, Any]]:
+    ) -> tuple[bool, Any, dict[str, Any]]:
         """An inline settings form with ``field`` (1. Save, 2. Cancel),
         available: ``steps(session, inp, dialog, counter)`` drive it.
-        Whether it was saved, and its values once they're read."""
+        Whether the show ended, what it returned (None if it didn't end), and
+        the dialog's values once they're read."""
         dialog = settings_form([field], placement="inline")
         with piped_session() as (session, inp):
             async with session:
@@ -2791,7 +2792,7 @@ class TestKeysTypedAsADialogOpens:
                     await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
                     await steps(session, inp, dialog, KeyCounter(session))
                     await asyncio.sleep(0.1)
-                    return show.done(), dict(dialog.values)
+                    return show.done(), show.result() if show.done() else None, dict(dialog.values)
                 finally:
                     if not show.done():
                         dialog.cancel()
@@ -2822,7 +2823,7 @@ class TestKeysTypedAsADialogOpens:
                 inp.send_text("1")
             await counter.reaches(7)
 
-        saved, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
+        saved, _, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
         assert not saved
         assert values == {"name": "old-new"}  # the edit kept
 
@@ -2837,8 +2838,9 @@ class TestKeysTypedAsADialogOpens:
             inp.send_text("1")
             await counter.reaches(7)
 
-        saved, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
+        saved, result, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
         assert saved
+        assert result == {"name": "old-new"}  # Save's, not a Cancel's
         assert values == {"name": "old-new"}
 
     async def test_a_digit_right_after_an_escape_ends_an_edit_runs_no_inline_action(self):
@@ -2852,7 +2854,7 @@ class TestKeysTypedAsADialogOpens:
             inp.send_text("1")
             await counter.reaches(7)
 
-        saved, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
+        saved, _, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
         assert not saved
         assert values == {"name": "old"}  # the edit dropped
 
@@ -2866,7 +2868,7 @@ class TestKeysTypedAsADialogOpens:
             await counter.reaches(4)
 
         field = DropdownField("model", "Model", options=["gpt-4o", "o1"], default="gpt-4o")
-        saved, values = await self._digit_after_an_edit(field, steps)
+        saved, _, values = await self._digit_after_an_edit(field, steps)
         assert not saved
         assert values == {"model": "o1"}  # the pick kept
 
