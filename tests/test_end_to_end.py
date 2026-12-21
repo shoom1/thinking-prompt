@@ -4662,6 +4662,42 @@ class TestDialogLifetime:
             with pytest.raises(RuntimeError, match="needs a running session"):
                 await asyncio.wait_for(session.show_dialog(self._dialog()), timeout=1)
 
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_a_button_read_with_the_ctrl_c_that_cancels_its_dialog_does_nothing(self, placement: str):
+        """Review 7 finding 2: Ctrl+C and Enter read together at a dialog
+        the query awaits. The cancel ended the show at once, but the dialog
+        was marked closed a loop turn later: the Enter ran its focused
+        button's handler (a deploy after Ctrl+C)."""
+        ran: list[str] = []
+        ended: list[str] = []
+        dialog = Dialog("Deploy", "Deploy to production?", placement=placement)
+        dialog.buttons = [
+            ButtonConfig("Deploy", handler=lambda: (ran.append("deploy"), dialog.set_result(True)), focused=True),
+            ButtonConfig("Cancel", result=False),
+        ]
+
+        async def handler(text: str) -> None:
+            try:
+                await session.show_dialog(dialog)
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
+                await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
+                inp.send_text(CTRL_C + ENTER)  # one write: one read
+                await wait_until(lambda: not dialog_open(session) and waiting_for_input(session))
+                assert ended == ["cancelled"]
+                assert ran == []
+
+            await run_with(session, handler, script)
+
 
 class TestInlineDialogs:
     """Inline dialogs: rows between the prompt and the status bar."""

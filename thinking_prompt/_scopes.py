@@ -192,6 +192,14 @@ class Opening(Scope):
         self.editing = False
         self.edit_ended_at: float | None = None
 
+    @property
+    def is_open(self) -> bool:
+        # Closed once its future is done, whoever did it: a cancel of its
+        # awaiter (Ctrl+C) cancels the future at once, and the callback
+        # that marks it unavailable waits for the next loop turn. A key
+        # read with the Ctrl+C found it open (and pressed a button).
+        return super().is_open and not self.future.done()
+
     def drawn(self, itself: bool) -> None:
         """After each render while it's open. Its first draw as itself
         starts the quiet time. A render that drew something else in its
@@ -254,7 +262,7 @@ class Opening(Scope):
         """Set its result, while it's open. Unavailable at once: a key read
         in the same turn (two Enters in one read) sees it, where the
         future's callbacks wait for the next turn."""
-        if self.is_open and not self.future.done():
+        if self.is_open:
             self.future.set_result(value)
             self._result_set(self.future)
 
