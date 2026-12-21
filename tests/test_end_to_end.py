@@ -221,7 +221,7 @@ def at_own_draw(
 
     def act() -> None:
         # Removed here, not in after_render: a handler removed during the
-        # event's own iteration makes it skip the next one (the dialog's).
+        # event's own iteration makes it skip the next one.
         app.after_render.remove_handler(after_render)
         if keys:
             inp.send_text(keys)
@@ -3049,6 +3049,39 @@ class TestTheReadmesHeadlessRecipe:
                 pipe.send_text("\r")  # presses its focused button
                 # (end of the recipe)
                 await wait_until(lambda: answers == [True])
+                watchdog.cancel()
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_it_answers_the_dialog_with_a_handler_that_removes_itself(self, placement: str):
+        """Review 7 finding 8: an app's after_render handler that removes
+        itself (one-shot, so a second dialog can get one of its own) made
+        prompt_toolkit skip the next handler for that draw, the dialog's:
+        the dialog wasn't counted as drawn, and the Enter was dropped."""
+        answers: list[Any] = []
+
+        async def handler(text: str) -> None:
+            answers.append(await session.yes_no_dialog("Deploy", "Deploy to production?"))
+
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            session = ThinkingPromptSession(dialog_placement=placement)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                watchdog = self._watchdog()
+                drawn = asyncio.Event()
+
+                def on_render(app):  # type: ignore[no-untyped-def]
+                    if not app.layout.has_focus(DEFAULT_BUFFER):  # a dialog has the keys
+                        drawn.set()
+                        app.after_render -= on_render  # one-shot
+
+                session.app.after_render += on_render
+                pipe.send_text("deploy\r")  # your handler asks with a dialog
+                await drawn.wait()
+                await asyncio.sleep(0.5)
+                pipe.send_text("\r")  # presses its focused button
+                await wait_until(lambda: answers == [True], timeout=1)
                 watchdog.cancel()
 
             await run_with(session, handler, script)

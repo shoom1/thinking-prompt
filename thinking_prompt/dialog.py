@@ -1189,7 +1189,6 @@ class DialogManager:
             self._drop_pending_keys()
             key_processor = self._session.app.key_processor
             key_processor.after_key_press += self._key_pressed
-            self._session.app.after_render += self._after_render
             if target is None:
                 raise ValueError(_nothing_to_focus(dialog))
             try:
@@ -1220,7 +1219,6 @@ class DialogManager:
         finally:
             # (Removing a handler that was never added does nothing.)
             self._session.app.key_processor.after_key_press -= self._key_pressed
-            self._session.app.after_render -= self._after_render
             if timeouts_set:
                 self._session.app.timeoutlen = self._app_timeoutlen
                 self._session.app.ttimeoutlen = self._app_ttimeoutlen

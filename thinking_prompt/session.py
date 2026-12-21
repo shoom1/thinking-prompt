@@ -800,6 +800,12 @@ class ThinkingPromptSession:
             min_redraw_interval=1 / 30,
             color_depth=self._effective_color_depth,
         )
+        # The open dialog's draw handler, first after each draw: added
+        # once, before any of the app's. Added per show, after the app's,
+        # it was skipped for a draw in which an app's handler removed
+        # itself (prompt_toolkit's Event then skips the next handler), and
+        # the dialog wasn't counted as drawn.
+        app.after_render += self._dialog_drawn
         # Every resize redraws: each draw tells _resizes the terminal's size.
         app.before_render += lambda sender: self._resizes.seen(sender.output.get_size())
         # A frame reads each box's text once (ThinkingBoxControl.hold_text).
@@ -2279,6 +2285,11 @@ class ThinkingPromptSession:
         size = self.app.output.get_size()
         rows = manager.box_rows(size.columns, size.rows) if manager is not None else 0
         return Dimension(min=0, preferred=rows, max=rows)
+
+    def _dialog_drawn(self, app: Application) -> None:
+        """After each draw: the open dialog's (DialogManager._after_render)."""
+        if self._dialog_manager is not None:
+            self._dialog_manager._after_render(app)
 
     @property
     def _dialogs(self) -> DialogManager:
