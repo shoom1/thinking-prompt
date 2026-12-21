@@ -4760,6 +4760,41 @@ class TestOneOpeningAtATime:
                 assert await asyncio.wait_for(shown, timeout=2) is False
 
 
+class TestAKeptDialogWhoseHandlerPrints:
+    """Review 7 (R7-1): one Dialog kept across two shows, whose button
+    handler prints a line and then sets the result. Before prompt_toolkit
+    3.0.39 a print left the first show's scope in the context the app
+    handles keys in, so the second show's own Escape was taken for late
+    work of the first and answered nothing. This guards the floor."""
+
+    async def test_escape_closes_its_second_show(self):
+        def save() -> None:
+            session.add_success("Saved.")
+            dialog.set_result("saved")
+
+        dialog = Dialog("Settings", "Save the settings?", [ButtonConfig("Save", handler=save), ButtonConfig("Close", result="closed")])
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+            results.append("second show")
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ENTER)  # Save: prints, then answers
+                await wait_until(lambda: results == ["saved", "second show"])
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ESCAPE)
+                await wait_until(lambda: len(results) == 3)
+                assert results == ["saved", "second show", None]
+
+            await run_with(session, handler, script)
+
+
 class TestADialogShownAgainInTheBlockItsButtonStarted:
     """Review 6 finding 3 (p04b): a launcher kept as one Dialog, whose
     Start button starts the task that runs the session's next block. The
