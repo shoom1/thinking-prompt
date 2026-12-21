@@ -474,7 +474,7 @@ class TestDialogEdgeCases:
         assert "work an earlier show of it started" in record.getMessage()
 
 
-    async def test_a_late_result_posted_from_a_thread_answers_the_open_show(self):
+    async def test_a_result_posted_from_a_thread_answers_the_open_show(self):
         """Review 7 finding 14: the README's rule for a thread is to post
         its result to the loop, ``loop.call_soon_threadsafe(dialog.set_result,
         value)``. From a threading.Thread that has no show's scope it answers

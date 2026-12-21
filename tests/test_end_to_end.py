@@ -3439,9 +3439,7 @@ class TestDialogEscape:
         results: list[Any] = []
 
         async def handler(text: str) -> None:
-            results.append(await session.show_dialog(
-                    Dialog("Pick", "Choose", [ButtonConfig("OK", result="ok")], placement=placement)
-                ))
+            results.append(await session.show_dialog(self._dialog(placement=placement)))
 
         with piped_session() as (session, inp):
 
@@ -3821,7 +3819,7 @@ class TestDialogEscape:
 
             async def script(run: asyncio.Task[None]) -> None:
                 session.app.timeoutlen, session.app.ttimeoutlen = 0.7, 1.5
-                with pytest.raises(ValueError):
+                with pytest.raises(ValueError, match="has nothing to focus"):
                     await asyncio.wait_for(session.show_dialog(Dialog("Nothing", "No button")), 2)
                 assert (session.app.timeoutlen, session.app.ttimeoutlen) == (0.7, 1.5)
 
