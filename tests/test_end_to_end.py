@@ -2719,7 +2719,8 @@ class TestKeysTypedAsADialogOpens:
     async def test_two_text_fields_filled_at_a_normal_pace(self, placement: str):
         """Review 6 finding 1: once an edit ended the dialog settled again,
         and each key restarted the wait: the second field's Enter was
-        dropped, its typing too. Only an Escape waits after an edit ends."""
+        dropped, its typing too. After an edit ends only the keys that
+        close the dialog wait: Escape, and inline an action's digit."""
         ran: list[str] = []
         dialog = Dialog(
             "Name it",
@@ -2730,6 +2731,22 @@ class TestKeysTypedAsADialogOpens:
         keys = [ENTER, *"alice", ENTER, DOWN, ENTER, *"bob", ENTER]
         values = await self._fill_at_a_normal_pace(dialog, keys)
         assert values == {"name": "oldalice", "other": "keepbob"}
+        assert ran == []
+
+    @pytest.mark.parametrize("move", [DOWN, TAB], ids=["down", "tab"])
+    async def test_two_fields_typed_with_digits_at_a_normal_pace_inline(self, move: str):
+        """Guard: after an edit ends an inline dialog's action digits wait;
+        a digit typed into the next field's edit is the field's."""
+        ran: list[str] = []
+        dialog = Dialog(
+            "Name it",
+            fields=[TextField("name", "Name", default="v"), TextField("other", "Other", default="n")],
+            buttons=[ButtonConfig("OK", handler=lambda: ran.append("OK")), ButtonConfig("Cancel")],
+            placement="inline",
+        )
+        keys = [ENTER, *"1", ENTER, move, ENTER, *"22", ENTER]
+        values = await self._fill_at_a_normal_pace(dialog, keys)
+        assert values == {"name": "v1", "other": "n22"}
         assert ran == []
 
     @pytest.mark.parametrize("placement", ["box", "inline"])
@@ -2756,6 +2773,102 @@ class TestKeysTypedAsADialogOpens:
         values = await self._fill_at_a_normal_pace(dialog, keys, then=ENTER)
         assert ran == []
         assert values == {"region": "eu", "size": "medium"}
+
+    async def _digit_after_an_edit(
+        self, field: Field, steps: Callable[[ThinkingPromptSession, PipeInput, Dialog, KeyCounter], Awaitable[None]]
+    ) -> tuple[bool, dict[str, Any]]:
+        """An inline settings form with ``field`` (1. Save, 2. Cancel),
+        available: ``steps(session, inp, dialog, counter)`` drive it.
+        Whether it was saved, and its values once they're read."""
+        dialog = settings_form([field], placement="inline")
+        with piped_session() as (session, inp):
+            async with session:
+                show = asyncio.ensure_future(session.show_dialog(dialog))
+                try:
+                    await wait_until(lambda: dialog_rendered(session))
+                    opening = dialog._opening
+                    assert opening is not None
+                    await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
+                    await steps(session, inp, dialog, KeyCounter(session))
+                    await asyncio.sleep(0.1)
+                    return show.done(), dict(dialog.values)
+                finally:
+                    if not show.done():
+                        dialog.cancel()
+                    await asyncio.wait_for(show, timeout=2)
+
+    @staticmethod
+    async def _type_new(inp: PipeInput, dialog: Dialog, counter: KeyCounter) -> None:
+        """Edit the text field (Enter) and type "-new" in it."""
+        inp.send_text(ENTER)
+        await wait_until(dialog._is_editing)
+        inp.send_text("-new")
+        await counter.reaches(5)
+
+    @pytest.mark.parametrize("gap", [None, 0.08], ids=["in the same read", "0.08 s later"])
+    async def test_a_digit_right_after_an_edit_ends_runs_no_inline_action(self, gap: float | None):
+        """The outside review's finding 7 (the user decided): on an inline
+        dialog a digit typed right after an edit's Enter, as if still
+        typing, ran the numbered action, here 1. Save. It waits, as an
+        Escape does, for the quiet time from the edit's end."""
+
+        async def steps(session, inp, dialog, counter):  # type: ignore[no-untyped-def]
+            await self._type_new(inp, dialog, counter)
+            if gap is None:
+                inp.send_text(ENTER + "1")  # one read
+            else:
+                inp.send_text(ENTER)
+                await asyncio.sleep(gap)
+                inp.send_text("1")
+            await counter.reaches(7)
+
+        saved, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
+        assert not saved
+        assert values == {"name": "old-new"}  # the edit kept
+
+    async def test_a_digit_a_pause_after_an_edit_ends_runs_its_action(self):
+        """Guard: after the quiet time from the edit's end, 1 saves."""
+
+        async def steps(session, inp, dialog, counter):  # type: ignore[no-untyped-def]
+            await self._type_new(inp, dialog, counter)
+            inp.send_text(ENTER)
+            await wait_until(lambda: not dialog._is_editing())
+            await asyncio.sleep(self.SETTLE * 2)
+            inp.send_text("1")
+            await counter.reaches(7)
+
+        saved, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
+        assert saved
+        assert values == {"name": "old-new"}
+
+    async def test_a_digit_right_after_an_escape_ends_an_edit_runs_no_inline_action(self):
+        """The outside review's finding 7: Escape, then 1 0.15 s later,
+        saved the form with the old value."""
+
+        async def steps(session, inp, dialog, counter):  # type: ignore[no-untyped-def]
+            await self._type_new(inp, dialog, counter)
+            inp.send_text(ESCAPE)
+            await asyncio.sleep(0.15)
+            inp.send_text("1")
+            await counter.reaches(7)
+
+        saved, values = await self._digit_after_an_edit(TextField("name", "Name", default="old"), steps)
+        assert not saved
+        assert values == {"name": "old"}  # the edit dropped
+
+    async def test_a_digit_right_after_a_dropdown_pick_runs_no_inline_action(self):
+        async def steps(session, inp, dialog, counter):  # type: ignore[no-untyped-def]
+            inp.send_text(ENTER)
+            await wait_until(dialog._is_editing)
+            inp.send_text(DOWN)
+            await counter.reaches(2)
+            inp.send_text(ENTER + "1")  # one read
+            await counter.reaches(4)
+
+        field = DropdownField("model", "Model", options=["gpt-4o", "o1"], default="gpt-4o")
+        saved, values = await self._digit_after_an_edit(field, steps)
+        assert not saved
+        assert values == {"model": "o1"}  # the pick kept
 
     @pytest.mark.parametrize("placement", ["box", "inline"])
     async def test_right_at_a_settling_checkbox_waits(self, placement: str):
@@ -3428,8 +3541,9 @@ class TestDialogEscape:
 
     async def test_an_enter_soon_after_an_edit_ends_edits_again(self, quiet_time: float):
         """An edit kept with Enter, then Enter again at once (one too many):
-        after an edit ends only an Escape waits; the Enter edits the field
-        again, from the value kept. It answers nothing."""
+        after an edit ends only the keys that close the dialog wait; the
+        Enter edits the field again, from the value kept. It answers
+        nothing."""
         results: list[Any] = []
         dialog = Dialog(
             "Settings",
@@ -3467,8 +3581,9 @@ class TestDialogEscape:
         """Typed while the terminal holds the Escape, an Enter comes with
         it, and the two are read at once: the Escape ends the edit (its
         typing dropped), then the Enter is decided, before any draw shows
-        the edit gone. Only an Escape waits after an edit ends: the Enter
-        edits the field again, from the value before."""
+        the edit gone. After an edit ends only the keys that close the
+        dialog wait: the Enter edits the field again, from the value
+        before."""
         results: list[Any] = []
         dialog = Dialog(
             "Settings",

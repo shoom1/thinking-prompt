@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from prompt_toolkit.key_binding.key_processor import KeyPress
 from prompt_toolkit.keys import Keys
 
+from .rows import RowControl
+
 if TYPE_CHECKING:
     from prompt_toolkit.application import Application
 
@@ -71,6 +73,9 @@ _ALT_KEYS = frozenset({
 })
 
 _SUBMIT_KEYS = frozenset({Keys.ControlM, Keys.ControlJ})  # prompt_toolkit turns c-j into Enter
+
+# The keys that run an inline dialog's numbered actions (RowNavigator).
+_ACTION_KEYS = frozenset("123456789")
 
 
 class State(enum.IntEnum):
@@ -179,7 +184,8 @@ class Opening(Scope):
     it's available (settle_again); unavailable once its result is set (a
     button, Escape, set_result(), EOFError, a cancel); exited when the
     manager frees its slot, before the dialog is taken down. For the quiet
-    time after a field edit in it ends, an Escape waits (escape_waits)."""
+    time after a field edit in it ends, an Escape waits, and inline a digit
+    that runs a numbered action (edit_just_ended)."""
 
     def __init__(
         self,
@@ -253,18 +259,21 @@ class Opening(Scope):
     def edit_ended(self) -> None:
         """A field edit in it has ended (Enter kept it, Escape dropped it).
         Its state stays: the keys that move, type or edit again go on, so a
-        form is filled at a normal pace. Only an Escape waits, for the quiet
-        time from now (escape_waits): a second Escape pressed before the
-        user saw the first one end the edit would close the dialog, the
-        form's edits with it. (A second Enter only edits the field again.)"""
+        form is filled at a normal pace. Only the keys that would close it
+        wait, for the quiet time from now (edit_just_ended): an Escape (a
+        second one pressed before the user saw the first one end the edit
+        would close the dialog, the form's edits with it) and, inline, a
+        digit that runs a numbered action (typed on as if still editing,
+        it ran 1. Save). (A second Enter only edits the field again.)"""
         if self.is_open:
             self.edit_ended_at = time.monotonic()
 
-    def escape_waits(self) -> bool:
-        """Whether an Escape read now is dropped: the quiet time since the
-        last field edit ended hasn't passed. Counted from the edit's end
-        alone: an Escape dropped meanwhile doesn't extend it, so Escape
-        pressed again and again still closes the dialog."""
+    def edit_just_ended(self) -> bool:
+        """Whether the quiet time since the last field edit ended hasn't
+        passed: an Escape, or an inline dialog's action digit, read now is
+        dropped. Counted from the edit's end alone: a key dropped meanwhile
+        doesn't extend it, so Escape pressed again and again still closes
+        the dialog."""
         ended = self.edit_ended_at
         # The quiet time is read here, each time, so a test can change it.
         return ended is not None and time.monotonic() - ended < _SETTLE_SECONDS
@@ -449,9 +458,12 @@ class KeyGate:
                 # dialog settles again.
                 opening.settle_again()
                 return True
-            # It takes every key, but an Escape soon after a field edit
-            # ended (it would close the form the user is filling in).
-            return head.key == Keys.Escape and opening.escape_waits()
+            # It takes every key, but soon after a field edit ended the
+            # ones that would close the form the user is filling in: an
+            # Escape, and inline a digit that runs a numbered action.
+            if not opening.edit_just_ended():
+                return False
+            return head.key == Keys.Escape or self._runs_an_action(opening, head)
         # G3: drawn and settling. Each key read restarts the quiet time;
         # the keys that move go through, but one that changes the focused
         # field's value (a checkbox's Left and Right: FieldControl.value_keys)
@@ -461,3 +473,13 @@ class KeyGate:
             return True
         focused = self._app.layout.current_control
         return head.key in getattr(focused, "value_keys", frozenset())
+
+    def _runs_an_action(self, opening: Opening, head: KeyPress) -> bool:
+        """Whether ``head`` is a digit that runs one of an inline dialog's
+        numbered actions: RowNavigator's digits, bound while one of its rows
+        has the cursor (not a widget in the body, nor a field's edit)."""
+        return (
+            head.key in _ACTION_KEYS
+            and opening.dialog._placement == "inline"
+            and isinstance(self._app.layout.current_control, RowControl)
+        )

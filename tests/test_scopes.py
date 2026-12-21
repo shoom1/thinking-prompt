@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from prompt_toolkit.key_binding.key_processor import KeyPress
 from prompt_toolkit.keys import Keys
+from prompt_toolkit.layout.controls import UIContent
 
 from thinking_prompt import ButtonConfig, Dialog, _scopes
 from thinking_prompt._scopes import (
@@ -22,6 +23,7 @@ from thinking_prompt._scopes import (
     chain,
     innermost,
 )
+from thinking_prompt.rows import RowControl
 
 
 class Counter:
@@ -310,7 +312,8 @@ async def test_the_key_that_finds_an_edit_ended_is_judged_after_that_end(monkeyp
     """An Escape ends an edit when prompt_toolkit's wait for an Alt key's
     rest is over; a key read before the draw that shows the edit gone finds
     it ended. A Down moves, whatever the quiet time, and the dialog stays
-    available: after an edit ends only an Escape waits."""
+    available: after an edit ends only the keys that close the dialog
+    wait."""
     monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", quiet)
     dialog = Dialog("T", "B", [ButtonConfig("OK")])
     opening = Opening(dialog, asyncio.get_running_loop())
@@ -368,9 +371,9 @@ def _read(gate: KeyGate, key: KeyPress | Keys | str, *rest: KeyPress) -> bool:
 async def test_soon_after_an_edit_ends_only_an_escape_waits(monkeypatch):
     """Review 6 finding 1: the dialog settled again once an edit ended, and
     every key restarted the wait: a form couldn't be filled at a normal
-    pace. Only a second Escape waits (it would close the form, its edits
-    with it), for the quiet time from the edit's end; the dialog stays
-    available."""
+    pace. In a box only a second Escape waits (it would close the form,
+    its edits with it), for the quiet time from the edit's end; the dialog
+    stays available. (Inline, an action's digit waits too: below.)"""
     opening, gate, clock = _edit_just_ended(monkeypatch, 0.3)
     try:
         clock.now += 0.1
@@ -435,6 +438,67 @@ async def test_with_no_quiet_time_an_escape_after_an_edit_goes_through(monkeypat
     opening, gate, clock = _edit_just_ended(monkeypatch, 0.0)
     try:
         assert _read(gate, Keys.Escape) is False
+    finally:
+        opening.exit()
+
+
+class _Row(RowControl):
+    """One of a dialog's rows (RowNavigator's digits run actions there)."""
+
+    def create_content(self, width: int, height: int) -> UIContent:
+        return UIContent()
+
+
+def _focused(gate: KeyGate, opening: Opening, placement: str, control: object) -> None:
+    """``opening``'s dialog shown as ``placement``, ``control`` focused."""
+    opening.dialog._placement = placement  # type: ignore[assignment]
+    gate._app.layout = SimpleNamespace(current_control=control)  # type: ignore[attr-defined]
+
+
+async def test_soon_after_an_edit_ends_an_inline_dialogs_digits_wait_too(monkeypatch):
+    """The outside review's finding 7 (the user decided): a digit typed
+    right after an edit's Enter, as if still typing, ran an inline
+    dialog's numbered action (1. Save, the whole form). A digit that
+    would run one waits as an Escape does, for the quiet time from the
+    edit's end; other keys don't."""
+    opening, gate, clock = _edit_just_ended(monkeypatch, 0.3)
+    _focused(gate, opening, "inline", _Row())
+    try:
+        clock.now += 0.1
+        for key in "19":
+            assert _read(gate, key) is True, key
+        for key in ("0", "x", Keys.Down, Keys.ControlM):
+            assert _read(gate, key) is False, key
+        assert opening.state is State.AVAILABLE
+        clock.now += 0.25  # 0.35 s after the edit's end
+        assert _read(gate, "1") is False
+    finally:
+        opening.exit()
+
+
+async def test_a_dropped_digit_doesnt_extend_the_wait(monkeypatch):
+    opening, gate, clock = _edit_just_ended(monkeypatch, 0.3)
+    _focused(gate, opening, "inline", _Row())
+    try:
+        for _ in range(5):
+            clock.now += 0.05
+            assert _read(gate, "1") is True
+        clock.now += 0.06  # 0.31 s after the edit's end
+        assert _read(gate, "1") is False
+    finally:
+        opening.exit()
+
+
+@pytest.mark.parametrize(("placement", "control"), [
+    ("box", _Row()),  # a box has no numbered actions
+    ("inline", object()),  # a widget in the body has the cursor (a TextArea)
+], ids=["box", "not on a row"])
+async def test_digits_that_run_no_action_go_through_after_an_edit(monkeypatch, placement, control):
+    opening, gate, clock = _edit_just_ended(monkeypatch, 0.3)
+    _focused(gate, opening, placement, control)
+    try:
+        clock.now += 0.1
+        assert _read(gate, "1") is False
     finally:
         opening.exit()
 

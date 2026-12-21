@@ -201,13 +201,13 @@ class Dialog:
     with no key; the arrows, Home/End, PgUp/PgDn, Tab and Shift+Tab move
     meanwhile (but Left and Right on a checkbox or select field, which
     change it, wait too). For 0.4 s after a field edit ends, only Escape
-    is ignored (a second one would close the form). Escape is read at
-    once: while a dialog is open, the wait that tells a lone Escape from
-    the start of another key is 0.05 s. Ctrl+C cancels the running query,
-    and a dialog it awaits with it; a dialog a background task shows
-    stays open. Escape read with an arrow (Alt+arrow) is ignored; Escape
-    with a letter closes the dialog. Two-key bindings work once it has
-    settled.
+    (a second one would close the form) and, inline, the digits that run
+    a numbered action are ignored. Escape is read at once: while a dialog
+    is open, the wait that tells a lone Escape from the start of another
+    key is 0.05 s. Ctrl+C cancels the running query, and a dialog it
+    awaits with it; a dialog a background task shows stays open. Escape
+    read with an arrow (Alt+arrow) is ignored; Escape with a letter
+    closes the dialog. Two-key bindings work once it has settled.
 
     The class attributes are the only defaults: constructor arguments
     override them per instance, subclasses override them as class attributes.
