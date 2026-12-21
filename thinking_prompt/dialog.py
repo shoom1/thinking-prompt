@@ -485,8 +485,10 @@ class Dialog:
         whichever show is open; where a thread inherits its context
         (Python 3.14's ``-X thread_inherit_context=1``, the free-threaded
         build), a thread a handler starts, and a call_soon_threadsafe() it
-        makes, answer nothing once the show has closed. Give such work a
-        new Dialog each show.
+        makes, answer nothing once the show has closed. An executor's
+        threads keep the show that first started them, so a kept Dialog's
+        later shows get no answer from them. Give such work a new Dialog
+        each show.
 
         A thread must not call this itself: post it to the loop with
         ``loop.call_soon_threadsafe(dialog.set_result, value)``. Called in

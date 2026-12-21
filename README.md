@@ -579,7 +579,9 @@ of a widget of your own in the `body`, or a `threading.Thread` or
 thread inherits its context, as in Python 3.14's
 `-X thread_inherit_context=1` and the free-threaded build, a thread a
 handler starts, and a `call_soon_threadsafe()` it makes, answer nothing
-once the show has closed.) A thread must not call `set_result()`
+once the show has closed. An executor's threads keep the show that first
+started them, so a kept `Dialog`'s later shows get no answer from them.)
+A thread must not call `set_result()`
 itself: post it to the loop with
 `loop.call_soon_threadsafe(dialog.set_result, value)`. Called in the
 thread, it answers only when something else wakes the loop, and in
