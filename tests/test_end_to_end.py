@@ -2632,6 +2632,48 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
+    @pytest.mark.parametrize("escapable", [True, False], ids=["escapable", "ignores escape"])
+    async def test_an_escape_read_just_after_the_quiet_time_settles_it_again(self, escapable: bool):
+        """Review 7 finding 6: the terminal holds a lone Escape 0.05 s at a
+        dialog: one pressed in the quiet time's last 0.05 s was read once
+        the dialog was available. It closed the dialog, or at one that
+        ignores Escape an Enter 0.1 s after it pressed the focused button,
+        with no pause. It's dropped, and the dialog settles again."""
+        answers: list[Any] = []
+        dialog = Dialog(
+            "Approve", "Run: rm -rf build/ ?",
+            [ButtonConfig("Yes", result=True), ButtonConfig("No", result=False)],
+            escapable=escapable, escape_result=False,
+        )
+
+        async def handler(text: str) -> None:
+            answers.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
+                quiet = opening._timer._handle  # started by the draw
+                assert quiet is not None
+                mark = counter.count
+                # Pressed 0.04 s before it's available: read 0.01 s after.
+                asyncio.get_running_loop().call_at(quiet.when() - 0.04, inp.send_text, ESCAPE)
+                await counter.reaches(mark + 1)
+                await asyncio.sleep(0.1)
+                inp.send_text(ENTER)
+                await counter.reaches(mark + 2)
+                assert answers == []
+                assert dialog_open(session)
+                await asyncio.sleep(0.5)  # the user reads it, answers
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+
+            await run_with(session, handler, script)
+
     async def _fill_at_a_normal_pace(
         self, dialog: Dialog, keys: list[str], *, then: str = ""
     ) -> dict[str, Any]:

@@ -32,6 +32,16 @@ S = TypeVar("S", bound="Scope")
 # types on would take a Space or Enter).
 _SETTLE_SECONDS = 0.4
 
+# How long the terminal holds a lone Escape (the app's ttimeoutlen, 0.5 s)
+# while a dialog is open (DialogManager.show): an Escape may start an
+# escape sequence, whose rest the terminal sends at once. Held 0.5 s, the
+# dialog saw no key meanwhile: its quiet time went on, and the Escape was
+# judged when the next key let it go. At a dialog it's a key like any
+# other, read this soon after it's pressed, and the quiet time sees it. A
+# sequence split more than 0.05 s apart (a laggy link) reads as Escape and
+# text: at a dialog, Escape is the safe answer.
+_DIALOG_TTIMEOUTLEN = 0.05
+
 # Keys a dialog lets through while it settles: Ctrl+C stops the query (and the
 # dialog with it), the rest aren't typing.
 _PASSED_KEYS = frozenset({
@@ -52,9 +62,9 @@ _MOVING_KEYS = frozenset({
 # Keys that, read with an Escape before them, make an Alt key, not typing:
 # xterm sends Alt+arrow as one sequence, read as Escape and the arrow.
 # Escape and a letter may be typing right after an Escape (the terminal
-# holds a lone Escape for the app's ttimeoutlen, 0.05 s while a dialog is
-# open, and keys typed meanwhile come with it): that stays Escape, the
-# safe answer.
+# holds a lone Escape for the app's ttimeoutlen, _DIALOG_TTIMEOUTLEN while
+# a dialog is open, and keys typed meanwhile come with it): that stays
+# Escape, the safe answer.
 _ALT_KEYS = frozenset({
     Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Home, Keys.End,
     Keys.PageUp, Keys.PageDown, Keys.Delete, Keys.Insert,
@@ -166,10 +176,11 @@ class Opening(Scope):
     """One show_dialog(). Entered when it claims the slot; available once
     it has been drawn as itself and the quiet time has then passed with no
     key read, and entered again when a notice is drawn in its place (the
-    terminal shrank); unavailable once its result is set (a button,
-    Escape, set_result(), EOFError, a cancel); exited when the manager
-    frees its slot, before the dialog is taken down. For the quiet time
-    after a field edit in it ends, an Escape waits (escape_waits)."""
+    terminal shrank) or an Escape pressed while it settled is read once
+    it's available (settle_again); unavailable once its result is set (a
+    button, Escape, set_result(), EOFError, a cancel); exited when the
+    manager frees its slot, before the dialog is taken down. For the quiet
+    time after a field edit in it ends, an Escape waits (escape_waits)."""
 
     def __init__(
         self,
@@ -191,6 +202,8 @@ class Opening(Scope):
         # ended (None: none has).
         self.editing = False
         self.edit_ended_at: float | None = None
+        # When it last became available (time.monotonic()).
+        self.available_at = 0.0
 
     @property
     def is_open(self) -> bool:
@@ -270,9 +283,17 @@ class Opening(Scope):
         super().exit()
         self._timer.cancel()
 
+    def settle_again(self) -> None:
+        """Back to settling, the quiet time from now: a key pressed before
+        it was available was read after."""
+        if self.state is State.AVAILABLE:
+            self.state = State.ENTERED
+            self._timer.restart()
+
     def _quiet(self) -> None:
         if self.state is State.ENTERED and self.shown:
             self.state = State.AVAILABLE
+            self.available_at = time.monotonic()
 
     def _result_set(self, _future: object) -> None:
         if self.state is not State.EXITED:
@@ -384,8 +405,8 @@ class KeyGate:
             return False
         # G4: a key is judged when it's read. The terminal holds a lone
         # Escape the app's ttimeoutlen (it may start a sequence); while a
-        # dialog is open that's 0.05 s (DialogManager.show), so it's read
-        # as soon as any other key would be.
+        # dialog is open that's _DIALOG_TTIMEOUTLEN (DialogManager.show),
+        # so it's read as soon as any other key would be.
         top = self._top()
         drop = False
         if isinstance(top, Opening):
@@ -421,6 +442,15 @@ class KeyGate:
             # a notice stood in for it settles again first, as the dialog.)
             return False
         if opening.state is State.AVAILABLE:
+            if (head.key == Keys.Escape and _SETTLE_SECONDS > 0
+                    and time.monotonic() - opening.available_at < _DIALOG_TTIMEOUTLEN):
+                # The terminal holds a lone Escape _DIALOG_TTIMEOUTLEN: one
+                # read sooner than that after the dialog became available
+                # (alone, or with the key read with it) was pressed while
+                # it settled. It's dropped (with that key: G6), and the
+                # dialog settles again.
+                opening.settle_again()
+                return True
             # It takes every key, but an Escape soon after a field edit
             # ended (it would close the form the user is filling in).
             return head.key == Keys.Escape and opening.escape_waits()

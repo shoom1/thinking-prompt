@@ -58,7 +58,15 @@ from prompt_toolkit.layout.containers import is_container
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import Label
 
-from ._scopes import _ALT_KEYS, Opening, State, call_in, chain, innermost_opening_of
+from ._scopes import (
+    _ALT_KEYS,
+    _DIALOG_TTIMEOUTLEN,
+    Opening,
+    State,
+    call_in,
+    chain,
+    innermost_opening_of,
+)
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .dialog_box import BoxPresenter
 from .dialog_inline import InlinePresenter, InlineView
@@ -94,16 +102,6 @@ logger = logging.getLogger(__name__)
 # after it was pressed (the terminal's hold on it comes first,
 # _DIALOG_TTIMEOUTLEN).
 _DIALOG_TIMEOUTLEN = 0.05
-
-# How long the terminal holds a lone Escape (the app's ttimeoutlen, 0.5 s)
-# while a dialog is open: an Escape may start an escape sequence, whose
-# rest the terminal sends at once. Held 0.5 s, the dialog saw no key
-# meanwhile: its quiet time went on, and the Escape was judged when the
-# next key let it go. At a dialog it's a key like any other, read at once,
-# and the quiet time sees it. A sequence split more than 0.05 s apart (a
-# laggy link) reads as Escape and text: at a dialog, Escape is the safe
-# answer.
-_DIALOG_TTIMEOUTLEN = 0.05
 
 
 @dataclass(frozen=True)

@@ -439,6 +439,75 @@ async def test_with_no_quiet_time_an_escape_after_an_edit_goes_through(monkeypat
         opening.exit()
 
 
+def _just_available(monkeypatch: pytest.MonkeyPatch, quiet: float = 0.3) -> tuple[Opening, KeyGate, _Clock]:
+    """An opening that has just become available (drawn, then the quiet
+    time passed), the time standing still, and a key gate in front of it
+    (``_read`` gives it keys)."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", quiet)
+    clock = _Clock()
+    monkeypatch.setattr(_scopes, "time", clock)
+    opening = _opening()
+    opening.drawn(itself=True)
+    opening._timer.cancel()
+    opening._quiet()  # the quiet time has passed
+    assert opening.state is State.AVAILABLE
+    processor = SimpleNamespace(key_buffer=[], input_queue=deque())
+    gate = KeyGate(SimpleNamespace(key_processor=processor), lambda: opening)  # type: ignore[arg-type]
+    return opening, gate, clock
+
+
+async def test_an_escape_read_just_after_it_became_available_settles_it_again(monkeypatch):
+    """Review 7 finding 6: the terminal holds a lone Escape 0.05 s at a
+    dialog (_DIALOG_TTIMEOUTLEN), so one read sooner than that after the
+    dialog became available was pressed while it settled. It closed the
+    dialog, or at one that ignores Escape let an Enter right after it
+    press the focused button. It's dropped, and the dialog settles again."""
+    opening, gate, clock = _just_available(monkeypatch)
+    try:
+        clock.now += 0.03
+        assert _read(gate, Keys.Escape) is True
+        assert opening.state is State.ENTERED
+        assert opening._timer.running
+    finally:
+        opening.exit()
+
+
+async def test_an_escape_read_later_or_another_key_read_as_soon_is_taken(monkeypatch):
+    opening, gate, clock = _just_available(monkeypatch)
+    try:
+        clock.now += 0.03
+        assert _read(gate, Keys.ControlM) is False
+        clock.now += 0.03  # 0.06 s after it became available
+        assert _read(gate, Keys.Escape) is False
+        assert opening.state is State.AVAILABLE
+    finally:
+        opening.exit()
+
+
+async def test_an_alt_key_read_just_after_it_became_available_is_dropped_whole(monkeypatch):
+    """G6: an Escape read with an arrow (Alt+Up) is dropped with its arrow."""
+    opening, gate, clock = _just_available(monkeypatch)
+    try:
+        clock.now += 0.03
+        arrow = KeyPress(Keys.Up)
+        assert _read(gate, Keys.Escape, arrow) is True
+        assert opening.state is State.ENTERED
+        assert _read(gate, arrow) is True  # the Escape's arrow
+    finally:
+        opening.exit()
+
+
+async def test_with_no_quiet_time_an_escape_read_at_once_is_taken(monkeypatch):
+    """The suite's 0: a dialog is available at its first draw, and an
+    Escape read right after closes it."""
+    opening, gate, clock = _just_available(monkeypatch, quiet=0.0)
+    try:
+        assert _read(gate, Keys.Escape) is False
+        assert opening.state is State.AVAILABLE
+    finally:
+        opening.exit()
+
+
 async def test_a_dialog_whose_result_is_set_takes_no_keys():
     """G5: the result is set, the cleanup hasn't run: a moving key is dropped too."""
     opening = _opening()
