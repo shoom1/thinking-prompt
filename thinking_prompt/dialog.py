@@ -120,7 +120,10 @@ class ButtonConfig:
         handler: Optional function run on click instead of returning
             ``result``. It decides what happens: call ``set_result(...)`` or
             ``cancel()`` on the dialog to close it, or return without closing
-            (e.g. while input fails validation).
+            (e.g. while input fails validation). It's a regular function:
+            to run async work, start a task in a named function, keep a
+            reference to it and return None. A handler that returns an
+            awaitable is reported as an error (a task it started still runs).
 
     ``text`` can be passed by position; the rest by name.
 
@@ -473,12 +476,23 @@ class Dialog:
         and return a value. It answers the show that's open when it's
         called (none: it does nothing). From work a ``ButtonConfig``
         handler of an earlier show of this dialog started as an asyncio
-        task (and the tasks it starts, or asyncio.to_thread()), it
-        answers nothing (logged at debug level), so a check that finishes
-        after the dialog closed can't answer its next show. Other work (a
-        custom widget's own handler, a thread or run_in_executor(), even
-        one a ButtonConfig handler starts) answers whichever show is open:
-        give such work a new Dialog each show.
+        task (and the tasks it starts, asyncio.to_thread(), or a loop
+        callback it registered: loop.call_later(), a future's
+        add_done_callback()), it answers nothing (logged at debug level),
+        so a check that finishes after the dialog closed can't answer its
+        next show. Other work (a custom widget's own handler, a thread or
+        run_in_executor(), even one a ButtonConfig handler starts) answers
+        whichever show is open; where a thread inherits its context
+        (Python 3.14's ``-X thread_inherit_context=1``, the free-threaded
+        build), a thread a handler starts, and a call_soon_threadsafe() it
+        makes, answer nothing once the show has closed. Give such work a
+        new Dialog each show.
+
+        A thread must not call this itself: post it to the loop with
+        ``loop.call_soon_threadsafe(dialog.set_result, value)``. Called in
+        the thread, it answers only when something else wakes the loop, and
+        in asyncio's debug mode it raises RuntimeError there and the dialog
+        can then not be answered, closed or cancelled.
 
         Args:
             value: The value to return from show_dialog().
