@@ -561,6 +561,24 @@ async def test_an_alt_key_read_just_after_it_became_available_is_dropped_whole(m
         opening.exit()
 
 
+async def test_an_escape_read_just_after_it_became_available_leaves_an_open_edit_open(monkeypatch):
+    """Review 7 follow-up to finding 6: with an edit open (one open through
+    a notice, the dialog drawn again and settling) the edit shortcut came
+    first, and an Escape pressed in the last 0.05 s of the settle ended the
+    edit, dropping its typing. The rule holds whether or not an edit is
+    open: it's dropped, the dialog settles again, the edit stays open."""
+    opening, gate, clock = _just_available(monkeypatch)
+    try:
+        monkeypatch.setattr(opening.dialog, "_is_editing", lambda: True)
+        opening.editing = True
+        clock.now += 0.03
+        assert _read(gate, Keys.Escape) is True
+        assert opening.state is State.ENTERED
+        assert opening.editing
+    finally:
+        opening.exit()
+
+
 async def test_with_no_quiet_time_an_escape_read_at_once_is_taken(monkeypatch):
     """The suite's 0: a dialog is available at its first draw, and an
     Escape read right after closes it."""

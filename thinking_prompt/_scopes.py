@@ -443,11 +443,6 @@ class KeyGate:
                 and opening.dialog.escapable
                 and opening.notice_shown
             )
-        if opening.editing and opening.state is State.AVAILABLE:
-            # A field edit is on top: its keys are its own (Escape ends it).
-            # (An edit begins only at an available dialog: one open while
-            # a notice stood in for it settles again first, as the dialog.)
-            return False
         if opening.state is State.AVAILABLE:
             if (head.key == Keys.Escape and _SETTLE_SECONDS > 0
                     and time.monotonic() - opening.available_at < _DIALOG_TTIMEOUTLEN):
@@ -455,9 +450,16 @@ class KeyGate:
                 # read sooner than that after the dialog became available
                 # (alone, or with the key read with it) was pressed while
                 # it settled. It's dropped (with that key: G6), and the
-                # dialog settles again.
+                # dialog settles again; an open field edit stays open. This
+                # comes before the edit's own keys.
                 opening.settle_again()
                 return True
+            if opening.editing:
+                # A field edit is on top: its keys are its own (Escape ends
+                # it). (An edit begins only at an available dialog: one open
+                # while a notice stood in for it settles again first, as the
+                # dialog.)
+                return False
             # It takes every key, but soon after a field edit ended the
             # ones that would close the form the user is filling in: an
             # Escape, and inline a digit that runs a numbered action.
