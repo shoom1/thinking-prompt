@@ -3006,6 +3006,60 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_up_and_down_move_the_focus_off_every_field_while_it_settles(
+        self, monkeypatch: pytest.MonkeyPatch, placement: str
+    ):
+        """Review 7 finding 14 (mutant V07): only Left and Right change a
+        checkbox's or a select's value (and nothing else's), so Up and Down
+        move the focus off every field while the dialog settles, and change
+        nothing. (Up and Down added to a field control's value_keys, or to
+        the default, survived the suite.)"""
+        monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", 5)
+        dialog = Dialog(
+            "Fields",
+            fields=[
+                TextField("first", "First", default="t"),
+                CheckboxField("check", "Check", default=False),
+                SelectField("select", "Select", options=["a", "b", "c"], default="b"),
+                DropdownField("dropdown", "Dropdown", options=["a", "b", "c"], default="b"),
+                TextField("last", "Last", default="t"),
+            ],
+            buttons=[ButtonConfig("OK", result="ok")],
+            placement=placement,
+        )
+        results: list[Any] = []
+
+        async def handler(text: str) -> None:
+            results.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
+                before = dict(dialog.values)
+                controls = dialog._form.controls
+                for index, control in enumerate(controls):
+                    for key, sent in ((DOWN, "down"), (UP, "up")):
+                        if (sent == "up" and index == 0) or (sent == "down" and index == len(controls) - 1):
+                            continue
+                        stop = control.start_stop()
+                        session.app.layout.focus(stop)
+                        mark = counter.count
+                        inp.send_text(key)
+                        await counter.reaches(mark + 1)
+                        assert opening.state is scopes_module.State.ENTERED  # read while it settled
+                        assert session.app.layout.current_window is not stop, (type(control.item).__name__, sent)
+                        assert dialog.values == before
+                dialog.cancel()
+                await wait_until(lambda: results == [None])
+
+            await run_with(session, handler, script)
+
     @pytest.mark.parametrize("key", ["shift-tab", "home", "end", "pageup", "pagedown"])
     async def test_the_other_moving_keys_move_while_it_settles(self, monkeypatch: pytest.MonkeyPatch, key: str):
         """Review 6 (mutants K01 to K03): Shift+Tab, Home/End and PgUp/PgDn
