@@ -368,7 +368,7 @@ def _read(gate: KeyGate, key: KeyPress | Keys | str, *rest: KeyPress) -> bool:
     return gate.drops()
 
 
-async def test_soon_after_an_edit_ends_only_an_escape_waits(monkeypatch):
+async def test_soon_after_an_edit_ends_in_a_box_only_an_escape_waits(monkeypatch):
     """Review 6 finding 1: the dialog settled again once an edit ended, and
     every key restarted the wait: a form couldn't be filled at a normal
     pace. In a box only a second Escape waits (it would close the form,
