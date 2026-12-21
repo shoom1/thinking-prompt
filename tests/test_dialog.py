@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
+import threading
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -471,6 +472,22 @@ class TestDialogEdgeCases:
         assert record.levelno == logging.DEBUG
         assert "'Deploy'" in record.getMessage()
         assert "work an earlier show of it started" in record.getMessage()
+
+
+    async def test_a_late_result_posted_from_a_thread_answers_the_open_show(self):
+        """Review 7 finding 14: the README's rule for a thread is to post
+        its result to the loop, ``loop.call_soon_threadsafe(dialog.set_result,
+        value)``. From a threading.Thread that has no show's scope it answers
+        the show that's open."""
+        dialog = Dialog("Check", "Checking...", [ButtonConfig("Cancel", result="cancel")])
+        loop = asyncio.get_running_loop()
+        future = open_on(dialog, loop)
+        worker = threading.Thread(target=lambda: loop.call_soon_threadsafe(dialog.set_result, "checked"))
+        worker.start()
+        try:
+            assert await asyncio.wait_for(future, timeout=2) == "checked"
+        finally:
+            worker.join()
 
 
 class TestDialog:
