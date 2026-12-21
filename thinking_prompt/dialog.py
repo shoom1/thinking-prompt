@@ -962,12 +962,14 @@ class DialogManager:
         return len(keys) < 2 or keys[1].key in _ALT_KEYS
 
     def _drop_pending_keys(self) -> None:
-        """Keys pressed before the dialog existed aren't for it: drop the
-        ones still on their way. The terminal holds a lone Escape (the
-        app's ttimeoutlen, 0.5 s, at the prompt), and the prompt then waits
-        for the key of an Alt key: an Escape pressed at the prompt just
-        before closed the dialog. Replies to the renderer's cursor requests
-        go on."""
+        """Keys pressed before the dialog existed aren't for it, and keys
+        pressed for it aren't for the prompt: drop the ones still on their
+        way, as it opens and as it closes. The terminal holds a lone Escape
+        (the app's ttimeoutlen, 0.5 s at the prompt, 0.05 s at a dialog),
+        and the key processor then waits for the key of an Alt key: an
+        Escape pressed at the prompt just before closed the dialog, and one
+        pressed just before code closed a dialog made the prompt's next key
+        an Alt key. Replies to the renderer's cursor requests go on."""
         app = self._session.app
         processor = app.key_processor
         # The processor's keys came first (an Escape it holds for an Alt key).
@@ -1232,6 +1234,15 @@ class DialogManager:
                 dialog._opening = None
                 dialog._manager = None
             self._session._gate.forget()
+            try:
+                # A key still on its way isn't for the prompt: an Escape
+                # the input's parser or the key processor holds (pressed
+                # just before code set the result) would make the next key
+                # an Alt key there (Alt+Enter sent the draft), or reach it
+                # as a key and end its Enter hold.
+                self._drop_pending_keys()
+            except Exception:
+                logger.debug("Dropping a closing dialog's pending keys failed", exc_info=True)
             try:
                 # Hide the dialog and give the prompt its focus back.
                 self._box.close()

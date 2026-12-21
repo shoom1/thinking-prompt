@@ -7373,3 +7373,93 @@ class TestEnterAfterADialog:
             assert got == [self.DRAFT + " now"]
 
         await self._after_answer(quiet_time, "\x1b[200~ now\x1b[201~" + ENTER, expect, count=2)  # the paste, Enter
+
+
+class TestAKeyOnItsWayWhenCodeClosesADialog:
+    """Review 7 finding 3: an Escape pressed just before code closes a
+    dialog (a timeout, a job that finished) was still on its way when the
+    prompt got the keys back: the next key joined it as an Alt key. Enter
+    sent the draft (Alt+Enter), a letter was lost (Alt+b moved the cursor
+    to the start); an Escape the key processor held reached the prompt as
+    a key and ended its hold, so the Enter after it sent the draft. The
+    close drops it, as the open does."""
+
+    @staticmethod
+    def _reads(inp: PipeInput) -> list[int]:
+        """Counts the app's reads of ``inp`` (its input): a lone Escape read
+        is held by the input's parser, which waits for a sequence's rest."""
+        count = [0]
+        read_keys = inp.read_keys
+
+        def counted() -> list[Any]:
+            count[0] += 1
+            return read_keys()
+
+        inp.read_keys = counted  # type: ignore[method-assign]
+        return count
+
+    async def _closed_by_code(
+        self, placement: str, escape: str | None, key: str
+    ) -> tuple[str | None, str, int]:
+        """A draft at a waiting prompt_async(); a background task's dialog,
+        settled, closed by code with an Escape just sent, held by the
+        input's parser (``escape`` "parser") or the key processor
+        ("processor"), or none (None); then ``key`` 0.05 s after the close.
+        The line prompt_async() returned (None: it's still waiting), the
+        prompt's text and its cursor."""
+        with piped_session() as (session, inp):
+            reads = self._reads(inp)
+            async with session:
+                line = asyncio.ensure_future(session.prompt_async())
+                try:
+                    await wait_until(lambda: waiting_for_input(session))
+                    inp.send_text("draft")
+                    await wait_until(lambda: session._default_buffer.text == "draft")
+                    dialog = Dialog("Working...", buttons=[ButtonConfig("Cancel", result="cancel")],
+                                    placement=placement)
+                    show = asyncio.ensure_future(session.show_dialog(dialog))
+                    await wait_until(lambda: dialog_rendered(session))
+                    opening = dialog._opening
+                    assert opening is not None
+                    await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
+                    processor = session.app.key_processor
+                    if escape is not None:
+                        mark = reads[0]
+                        inp.send_text(ESCAPE)  # the user cancels...
+                        if escape == "parser":
+                            await wait_until(lambda: reads[0] > mark)
+                        else:
+                            await wait_until(
+                                lambda: [press.key for press in processor.key_buffer] == [Keys.Escape]
+                            )
+                    dialog.set_result("expired")  # ...as the job finishes and the app closes it
+                    assert await asyncio.wait_for(show, 2) == "expired"
+                    counter = KeyCounter(session)
+                    await asyncio.sleep(0.05)
+                    mark = counter.count
+                    inp.send_text(key)
+                    await counter.reaches(mark + 1)
+                    await asyncio.sleep(0.1)
+                    buffer = session._default_buffer
+                    return (line.result() if line.done() else None), buffer.text, buffer.cursor_position
+                finally:
+                    line.cancel()
+                    await asyncio.gather(line, return_exceptions=True)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    @pytest.mark.parametrize("escape", ["parser", "processor"])
+    async def test_an_escape_pressed_just_before_the_close_leaves_enter_held(
+        self, quiet_time: float, placement: str, escape: str
+    ):
+        assert await self._closed_by_code(placement, escape, ENTER) == (None, "draft", 5)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_a_letter_after_an_escape_pressed_just_before_the_close_is_typed(
+        self, quiet_time: float, placement: str
+    ):
+        assert await self._closed_by_code(placement, "parser", "b") == (None, "draftb", 6)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_with_no_escape_enter_right_after_the_close_is_held(self, quiet_time: float, placement: str):
+        """Guard (G9): the hold after a dialog the user saw."""
+        assert await self._closed_by_code(placement, None, ENTER) == (None, "draft", 5)
