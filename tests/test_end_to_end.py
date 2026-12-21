@@ -3512,11 +3512,11 @@ class TestDialogEscape:
             await run_with(session, handler, script)
 
     async def _escape_in_an_edit_then(
-        self, placement: str, quiet_time: float, keys: list[tuple[float, str]]
+        self, placement: str, quiet_time: float, keys: list[tuple[float, str]], first: str = ESCAPE
     ) -> bool:
         """A form whose name is being edited ("ann" to "annzzz"): Escape
-        drops the edit, then each of ``keys`` comes its seconds after the
-        one before. Whether the form was still open after them (then
+        (``first``: the Escapes written together) drops the edit, then each
+        of ``keys`` comes its seconds after the one before. Whether the form was still open after them (then
         closed with Escape after a pause)."""
         results: list[Any] = []
         kept: list[bool] = []
@@ -3544,11 +3544,11 @@ class TestDialogEscape:
                 inp.send_text("zzz")
                 await asyncio.sleep(0.5)  # the user reads what they typed
                 mark = counter.count
-                inp.send_text(ESCAPE)  # drop the edit
+                inp.send_text(first)  # drop the edit
                 for gap, key in keys:
                     await asyncio.sleep(gap)
                     inp.send_text(key)
-                await counter.reaches(mark + 1 + len(keys), timeout=3)
+                await counter.reaches(mark + len(first) + len(keys), timeout=3)
                 # Read, an Escape waits for an Alt key's rest before its binding runs.
                 await wait_until(lambda: not session.app.key_processor.key_buffer)
                 assert not dialog._is_editing()
@@ -3578,6 +3578,17 @@ class TestDialogEscape:
         quiet time, 0.4 s.)"""
         monkeypatch.setattr(scopes_module, "_SETTLE_SECONDS", quiet)
         assert await self._escape_in_an_edit_then(placement, quiet, [(gap, ESCAPE)])
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_two_escapes_read_together_in_an_edit_end_it_and_keep_the_form(
+        self, quiet_time: float, placement: str
+    ):
+        """Review 7 finding 14 (mutant G04): two Escapes in one write at an
+        edit. The first ends the edit; the second is read before any draw
+        shows the edit gone, finds it ended, and is dropped: the edit's
+        typing is dropped, the form stays open. (Before, only a unit assert
+        caught the second one closing the form.)"""
+        assert await self._escape_in_an_edit_then(placement, quiet_time, [], first=ESCAPE * 2)
 
     @pytest.mark.parametrize("placement", ["box", "inline"])
     async def test_a_second_escape_after_a_pause_closes_the_form(self, quiet_time: float, placement: str):
