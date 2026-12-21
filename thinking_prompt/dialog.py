@@ -826,9 +826,12 @@ class DialogManager:
         # The open dialog's opening (None: no dialog is open).
         self._opening: Opening | None = None
         # The app's own timeoutlen and ttimeoutlen, put back when the
-        # dialog closes.
+        # dialog closes if they're still the dialog's; and the timeoutlen
+        # the dialog set last (_key_pressed). One the app set during the
+        # show is its own: it stays.
         self._app_timeoutlen = 0.0
         self._app_ttimeoutlen = 0.0
+        self._timeoutlen = 0.0
         self._injected = False
         self._merged = False  # the dialogs' bindings merged with an app's own
         self._box = BoxPresenter(session)
@@ -980,13 +983,17 @@ class DialogManager:
         again, so any other key brings the cursor back into view. Also the
         wait for the rest of a binding: short after an Escape (the start of
         an Alt key), the app's own after any other key, so two-key bindings
-        aren't cut short. And whether a field edit is on top."""
+        aren't cut short (one the app set since the last key is its own
+        from now on). And whether a field edit is on top."""
         app = self._session.app
+        if app.timeoutlen != self._timeoutlen:
+            self._app_timeoutlen = app.timeoutlen
         keys = key_processor.key_buffer
-        app.timeoutlen = (
+        self._timeoutlen = (
             _DIALOG_TIMEOUTLEN if keys and keys[0].key == Keys.Escape
             else self._app_timeoutlen
         )
+        app.timeoutlen = self._timeoutlen
         opening = self._opening
         if opening is not None:
             opening.follow_edit()
@@ -1176,7 +1183,7 @@ class DialogManager:
             else:
                 target = self._inline.open(dialog, self._box.root).focus
 
-            self._app_timeoutlen = self._session.app.timeoutlen
+            self._app_timeoutlen = self._timeoutlen = self._session.app.timeoutlen
             self._app_ttimeoutlen = self._session.app.ttimeoutlen
             # From the next read on: an Escape held from before the open is
             # dropped just below.
@@ -1216,8 +1223,13 @@ class DialogManager:
             # (Removing a handler that was never added does nothing.)
             self._session.app.key_processor.after_key_press -= self._key_pressed
             if timeouts_set:
-                self._session.app.timeoutlen = self._app_timeoutlen
-                self._session.app.ttimeoutlen = self._app_ttimeoutlen
+                # Each only if it's still the dialog's: one the app set
+                # during the show (a button's handler) stays.
+                app = self._session.app
+                if app.timeoutlen == self._timeoutlen:
+                    app.timeoutlen = self._app_timeoutlen
+                if app.ttimeoutlen == _DIALOG_TTIMEOUTLEN:
+                    app.ttimeoutlen = self._app_ttimeoutlen
             # The slot and the dialog are free first: if taking it down
             # raises, later dialogs (this one too) can still be shown.
             opening.exit()

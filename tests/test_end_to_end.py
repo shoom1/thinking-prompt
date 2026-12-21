@@ -3551,6 +3551,50 @@ class TestDialogEscape:
 
             await run_with(session, lambda text: None, script)
 
+    async def test_timeouts_a_button_handler_sets_stay_after_the_show(self):
+        """Review 7 finding 10: a show put the app's own timeoutlen and
+        ttimeoutlen back as it ended, over the ones the app had set
+        meanwhile (here, a button's handler). It puts back only a value
+        that's still the dialog's."""
+        dialog = Dialog("Approve", "Run it?")
+
+        def handler() -> None:
+            session.app.ttimeoutlen, session.app.timeoutlen = 0.25, 2.0
+            dialog.set_result("set")
+
+        dialog.buttons = [ButtonConfig("Yes", handler=handler)]
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                shown = asyncio.ensure_future(session.show_dialog(dialog))
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(ENTER)
+                assert await asyncio.wait_for(shown, timeout=2) == "set"
+                assert (session.app.ttimeoutlen, session.app.timeoutlen) == (0.25, 2.0)
+
+            await run_with(session, lambda text: None, script)
+
+    async def test_a_timeoutlen_the_app_sets_during_a_show_is_its_own(self):
+        """A timeoutlen the app sets while a dialog is open is the one the
+        dialog uses after keys other than Escape, and it stays once the
+        show ends (after a key, the dialog put back the one from before
+        the show)."""
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                shown = asyncio.ensure_future(session.yes_no_dialog("Approve", "Sure?"))
+                await wait_until(lambda: dialog_rendered(session))
+                session.app.timeoutlen = 2.0
+                counter = KeyCounter(session)
+                inp.send_text(TAB)  # to No
+                await counter.reaches(1)
+                assert session.app.timeoutlen == 2.0
+                inp.send_text(ENTER)
+                assert await asyncio.wait_for(shown, timeout=2) is False
+                assert session.app.timeoutlen == 2.0
+
+            await run_with(session, lambda text: None, script)
+
     async def test_an_input_whose_flush_keys_cant_be_set_runs_the_session(self):
         """Review 6 finding 5: the key gate replaced the input's flush_keys
         for the block. An input whose flush_keys can't be set (a wrapper's
