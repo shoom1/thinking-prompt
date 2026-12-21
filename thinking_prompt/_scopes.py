@@ -415,8 +415,10 @@ class KeyGate:
                 and opening.dialog.escapable
                 and opening.notice_shown
             )
-        if opening.editing:
+        if opening.editing and opening.state is State.AVAILABLE:
             # A field edit is on top: its keys are its own (Escape ends it).
+            # (An edit begins only at an available dialog: one open while
+            # a notice stood in for it settles again first, as the dialog.)
             return False
         if opening.state is State.AVAILABLE:
             # It takes every key, but an Escape soon after a field edit

@@ -5789,6 +5789,90 @@ class TestBoxTooSmall:
 
         assert await self._ask(self._yes_no, keys, rows=24, columns=80) is True
 
+    @staticmethod
+    async def _edit_through_a_notice(
+        session: ThinkingPromptSession, inp: PipeInput, dialog: Dialog, edit: list[str]
+    ) -> KeyCounter:
+        """Once ``dialog`` (shown in a 26 × 85 terminal) is available: its
+        first field's edit opened (Enter) and the keys ``edit`` sent to it, the
+        terminal shrunk to 4 × 9 until a notice stands in for the form,
+        then grown back. Returns at the first frame that draws the form
+        again, with a key counter."""
+        await wait_until(lambda: dialog_rendered(session))
+        opening = dialog._opening
+        assert opening is not None
+        await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
+        counter = KeyCounter(session)
+        inp.send_text(ENTER)
+        await wait_until(dialog._is_editing)
+        inp.send_text("".join(edit))
+        await counter.reaches(1 + len(edit))
+        session.app.output.resize(rows=4, columns=9)
+        session.app.invalidate()
+        await wait_until(lambda: opening.notice_shown)
+        session.app.output.resize(rows=26, columns=85)
+        session.app.invalidate()
+        await wait_until(lambda: opening.shown)
+        return counter
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_a_text_edit_drawn_again_after_a_notice_waits_the_quiet_time(
+        self, quiet_time: float, placement: str
+    ):
+        """Review 7 finding 7: a text field being edited, the terminal
+        shrunk to the notice and grown back: a letter and Enter right after
+        the first frame that drew the form again went into the edit and
+        committed it (old-newZ). Drawn again, the edit settles as the
+        dialog does; after the quiet time Enter commits it."""
+        dialog = settings_form([TextField("key", "Label", default="old")], placement=placement)
+        with piped_session(rows=26, columns=85) as (session, inp):
+            async with session:
+                show = asyncio.ensure_future(session.show_dialog(dialog))
+                try:
+                    counter = await self._edit_through_a_notice(session, inp, dialog, list("-new"))
+                    mark = counter.count
+                    inp.send_text("Z" + ENTER)  # at once
+                    await counter.reaches(mark + 2)
+                    assert dialog._is_editing()
+                    assert dialog.values == {"key": "old"}
+                    await asyncio.sleep(quiet_time * 1.5)
+                    inp.send_text(ENTER)
+                    await wait_until(lambda: not dialog._is_editing())
+                    assert dialog.values == {"key": "old-new"}
+                    assert not show.done()
+                finally:
+                    dialog.cancel()
+                    await asyncio.wait_for(show, 2)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_a_dropdown_open_when_drawn_again_after_a_notice_waits_the_quiet_time(
+        self, quiet_time: float, placement: str
+    ):
+        """Review 7 finding 7: Enter right after the redraw committed the
+        pick of a dropdown whose menu was open through the notice."""
+        dialog = settings_form(
+            [DropdownField("model", "Model", options=["gpt-4o", "o1", "o3"], default="gpt-4o")],
+            placement=placement,
+        )
+        with piped_session(rows=26, columns=85) as (session, inp):
+            async with session:
+                show = asyncio.ensure_future(session.show_dialog(dialog))
+                try:
+                    counter = await self._edit_through_a_notice(session, inp, dialog, [DOWN])
+                    mark = counter.count
+                    inp.send_text(ENTER)  # at once
+                    await counter.reaches(mark + 1)
+                    assert dialog._is_editing()
+                    assert dialog.values == {"model": "gpt-4o"}
+                    await asyncio.sleep(quiet_time * 1.5)
+                    inp.send_text(ENTER)
+                    await wait_until(lambda: not dialog._is_editing())
+                    assert dialog.values == {"model": "o1"}
+                    assert not show.done()
+                finally:
+                    dialog.cancel()
+                    await asyncio.wait_for(show, 2)
+
     async def test_a_short_terminal_shows_the_notice(self):
         shown: list[list[str]] = []
 
