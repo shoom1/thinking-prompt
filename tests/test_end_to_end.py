@@ -3745,6 +3745,41 @@ class TestDialogEscape:
 
             await run_with(session, lambda text: None, script)
 
+    async def test_timeouts_are_untouched_when_the_dialog_fails_to_build(self):
+        """Review 7 finding 14 (mutant T06): a dialog whose build_body raises
+        was never opened: the app's timeouts stay as they were. (Put back
+        from values never saved, they changed, here to the manager's
+        starting ones.)"""
+
+        class Broken(Dialog):
+            def build_body(self):
+                raise RuntimeError("bug in build_body")
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                # The values the manager starts with, and the dialog's own.
+                session.app.timeoutlen = 0.0
+                session.app.ttimeoutlen = 0.05
+                with pytest.raises(RuntimeError, match="bug in build_body"):
+                    await asyncio.wait_for(session.show_dialog(Broken(buttons=[ButtonConfig("OK")])), 2)
+                assert (session.app.timeoutlen, session.app.ttimeoutlen) == (0.0, 0.05)
+
+            await run_with(session, lambda text: None, script)
+
+    async def test_timeouts_are_put_back_when_the_dialog_has_nothing_to_focus(self):
+        """The same show fails after the timeouts are set (nothing takes
+        the focus): the app's own come back."""
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                session.app.timeoutlen, session.app.ttimeoutlen = 0.7, 1.5
+                with pytest.raises(ValueError):
+                    await asyncio.wait_for(session.show_dialog(Dialog("Nothing", "No button")), 2)
+                assert (session.app.timeoutlen, session.app.ttimeoutlen) == (0.7, 1.5)
+
+            await run_with(session, lambda text: None, script)
+
     async def test_a_timeoutlen_the_app_sets_during_a_show_is_its_own(self):
         """A timeoutlen the app sets while a dialog is open is the one the
         dialog uses after keys other than Escape, and it stays once the
