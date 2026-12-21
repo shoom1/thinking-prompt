@@ -7366,6 +7366,42 @@ class TestEnterAfterADialog:
 
             await run_with(session, got.append, script)
 
+    @pytest.mark.parametrize(("placement", "rows", "columns"), [("box", 24, 12), ("inline", 5, 70)])
+    async def test_enter_right_after_a_dialog_dismissed_under_its_notice_waits(
+        self, quiet_time, placement, rows, columns
+    ):
+        """Review 7 finding 4: a dialog the terminal is too small for shows
+        only its notice; Escape dismissed it, and an Enter 0.05 s later
+        sent the draft. The user saw the notice and dismissed it: Enter
+        waits, as after a dialog drawn."""
+        with piped_session(rows=rows, columns=columns) as (session, inp):
+            async with session:
+                line = asyncio.ensure_future(session.prompt_async())
+                try:
+                    await wait_until(lambda: waiting_for_input(session))
+                    inp.send_text(self.DRAFT)
+                    await wait_until(lambda: session._default_buffer.text == self.DRAFT)
+                    show = asyncio.ensure_future(
+                        session.yes_no_dialog("Confirm", "Deploy now?", placement=placement)
+                    )
+                    await wait_until(lambda: dialog_open(session))
+                    opening = session._dialogs._opening
+                    assert opening is not None
+                    await wait_until(lambda: opening.notice_shown)
+                    inp.send_text(ESCAPE)
+                    assert await asyncio.wait_for(show, 2) is False
+                    assert not opening.ever_shown  # only its notice was
+                    counter = KeyCounter(session)
+                    await asyncio.sleep(0.05)
+                    inp.send_text(ENTER)
+                    await counter.reaches(1)
+                    await asyncio.sleep(0.1)
+                    assert not line.done()
+                    assert session._default_buffer.text == self.DRAFT
+                finally:
+                    line.cancel()
+                    await asyncio.gather(line, return_exceptions=True)
+
     async def test_a_paste_after_a_dialog_closes_is_typing(self, quiet_time):
         """Review Focus 3 (guard if it passes on the base): a paste is typing."""
 

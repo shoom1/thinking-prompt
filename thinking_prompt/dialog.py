@@ -1251,9 +1251,10 @@ class DialogManager:
                 self._session.app.invalidate()
             finally:
                 # The prompt starts its phases over, Enter waits (G9), after
-                # a dialog the user saw: not one never drawn as itself (its
-                # build raised, or it was answered before its first draw).
-                if opening.ever_shown:
+                # a dialog the user saw, or whose notice they saw (and
+                # dismissed): not one never drawn at all (its build raised,
+                # or it was answered before its first draw).
+                if opening.ever_shown or opening.notice_shown:
                     self._session._prompt.reenter()
 
         return result
