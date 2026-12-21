@@ -31,9 +31,13 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # 3.0.36: floor verified by installing into a clean venv and running the
-    # suite; below 3.0.15 ScrollablePane (dialog.py) is missing → ImportError.
-    "prompt_toolkit>=3.0.36",
+    # 3.0.39: from it key handlers run in the app task's context
+    # (read_from_input_in_context). Before it they ran in the context of
+    # whoever attached the input last, and every print re-attached it: a
+    # button handler's print left its dialog's scope there, and a kept
+    # Dialog shown again couldn't be dismissed. Verified by installing into a
+    # clean venv and running the suite.
+    "prompt_toolkit>=3.0.39",
 ]
 
 [project.optional-dependencies]
