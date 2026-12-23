@@ -11,11 +11,12 @@ from prompt_toolkit.formatted_text import (
 )
 from prompt_toolkit.styles import Style
 
+from thinking_prompt._scopes import Opening
 from thinking_prompt.display import Display
 from thinking_prompt.manager import ThinkingBoxManager
 
 if TYPE_CHECKING:
-    from thinking_prompt import ThinkingPromptSession
+    from thinking_prompt import Dialog, ThinkingPromptSession
 
 
 def keep_console(display: Display) -> Display:
@@ -53,3 +54,10 @@ def idle_prompt(session: ThinkingPromptSession) -> None:
     """Make ``session``'s prompt idle, as Ctrl+C and Ctrl+D see it: a task
     waits in prompt_async(). Call it with a loop running."""
     session._pending_input = asyncio.get_running_loop().create_future()
+
+
+def open_on(dialog: Dialog, loop: asyncio.AbstractEventLoop) -> asyncio.Future[Any]:
+    """Give ``dialog`` an opening on ``loop``, as a show does, with no
+    session: its buttons answer it. Returns the opening's future."""
+    dialog._opening = Opening(dialog, loop)
+    return dialog._opening.future

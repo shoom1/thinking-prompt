@@ -12,6 +12,7 @@ from prompt_toolkit.layout.layout import walk
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.widgets import Button, Label, RadioList
 
+from tests.helpers import open_on
 from thinking_prompt.dialog import ButtonConfig, Dialog
 from thinking_prompt.dialog_box import BoxPresenter, build_box
 from thinking_prompt.dialog_scroll import TERMINAL_BUFFER_ROWS, ScrollRegion
@@ -89,9 +90,9 @@ class TestBuildBox:
         loop = asyncio.new_event_loop()
         try:
             dialog = Dialog("T", "B", [ButtonConfig("A", result="a")])
-            dialog._result_future = loop.create_future()
+            future = open_on(dialog, loop)
             build_box(dialog).buttons[0].handler()
-            assert dialog._result_future.result() == "a"
+            assert future.result() == "a"
         finally:
             loop.close()
 

@@ -678,7 +678,7 @@ class TestParsedOnce:
 
         style = style_after(code)
         if not style:
-            pytest.skip("this prompt_toolkit gives the code no style (3.0.36: dim)")
+            pytest.skip("this prompt_toolkit gives the code no style (dim: before 3.0.52)")
         code_again = _code_for(style)
         assert code_again is not None
         assert style_after(code_again) == style

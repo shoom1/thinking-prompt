@@ -1308,7 +1308,7 @@ class TestOtherEventLoops:
             async with session:
                 with pytest.raises(RuntimeError, match="run_coroutine_threadsafe"):
                     await self._on_a_threads_own_loop(lambda: session.yes_no_dialog("T", "B"))
-                assert session._dialog_manager is None or not session._dialog_manager._visible
+                assert session._dialog_manager is None or session._dialog_manager._opening is None
 
     async def test_a_call_handed_to_the_session_loop_from_a_thread_works(self):
         with piped_session() as (session, inp):

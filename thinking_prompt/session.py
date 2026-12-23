@@ -11,11 +11,9 @@ import asyncio
 import contextvars
 import ctypes
 import logging
-import math
 import os
 import select
 import sys
-import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Container, Coroutine, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -60,6 +58,7 @@ from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.styles import BaseStyle, DynamicStyle, Style, merge_styles
 
+from ._scopes import KeyGate, PromptScope, Scope, context_without_scopes
 from ._text import checked_fragments, drawn_text, format_exception_detail
 from .app_info import AppInfo
 from .display import Display
@@ -527,7 +526,10 @@ class ThinkingPromptSession:
         # Create components
         self._default_buffer = self._create_default_buffer()
         self.app = self._create_application()
-        self._last_key_at = -math.inf
+        # Decides whether the key being read is dropped (the eager binding
+        # in _create_key_bindings): from the scope on top of the screen.
+        self._prompt = PromptScope()
+        self._gate = KeyGate(self.app, self._on_top)
         self.app.key_processor.after_key_press += self._key_read
         if _is_rich_renderable(status_text):
             # Drawn as ANSI, as the status_text setter draws one.
@@ -602,15 +604,13 @@ class ThinkingPromptSession:
             if self._echo_input:
                 self._display.user_input(self._get_prompt_string(), text)
 
-    def _dialog_keys_held(self) -> bool:
-        """Whether an open dialog drops the key being read."""
-        return self._dialog_manager is not None and self._dialog_manager._keys_held()
-
-    def _since_last_key(self) -> float:
-        """Seconds since the last key was processed, or dropped as a dialog
-        opened (a dialog that opens as the user types holds its keys:
-        DialogManager._keys_held)."""
-        return time.monotonic() - self._last_key_at
+    def _on_top(self) -> Scope | None:
+        """The scope on top of the screen, which the keys go to: the open
+        dialog's opening, else the prompt."""
+        manager = self._dialog_manager
+        if manager is not None and manager._opening is not None:
+            return manager._opening
+        return self._prompt
 
     def _history_failed(self, exc: Exception) -> None:
         """Storing a line in the input history raised: logged each time,
@@ -625,7 +625,6 @@ class ThinkingPromptSession:
         """A key processed. The app's first read of its input brings the
         keys the terminal held from before it started, all at once:
         typeahead, if there were any, ends once they're processed."""
-        self._last_key_at = time.monotonic()
         if self._typeahead and not self._typeahead_ending:
             self._typeahead_ending = True
             asyncio.get_running_loop().call_soon(self._end_typeahead)
@@ -801,6 +800,12 @@ class ThinkingPromptSession:
             min_redraw_interval=1 / 30,
             color_depth=self._effective_color_depth,
         )
+        # The open dialog's draw handler, first after each draw: added
+        # once, before any of the app's. Added per show, after the app's,
+        # it was skipped for a draw in which an app's handler removed
+        # itself (prompt_toolkit's Event then skips the next handler), and
+        # the dialog wasn't counted as drawn.
+        app.after_render += self._dialog_drawn
         # Every resize redraws: each draw tells _resizes the terminal's size.
         app.before_render += lambda sender: self._resizes.seen(sender.output.get_size())
         # A frame reads each box's text once (ThinkingBoxControl.hold_text).
@@ -896,6 +901,8 @@ class ThinkingPromptSession:
         @kb.add("enter", filter=has_focus(DEFAULT_BUFFER))
         def accept_input(event: KeyPressEvent) -> None:
             """Accept input, or refuse it when nobody is waiting for it."""
+            if not self._prompt.is_available:
+                return  # held after a dialog: no hint, the draft stays
             # Refused input stays in the buffer, untouched: if we accepted,
             # the text would be echoed and the buffer cleared, but nobody
             # would pick it up — it would just vanish. The check runs here,
@@ -917,14 +924,21 @@ class ThinkingPromptSession:
             self._default_buffer.document = Document(text, len(text))
             self._invalidate()
 
-        # A dialog that isn't settled drops the keys that reach it
-        # (DialogManager._keys_held). Among the app's own bindings, so it's
+        # The key gate (KeyGate.drops): a dialog that isn't settled drops
+        # the keys that reach it. Among the app's own bindings, so it's
         # found before a dialog's first draw too, when its windows aren't
-        # linked to their parents yet; eager, so it outranks the bindings
-        # of the keys it drops.
-        @kb.add(Keys.Any, filter=Condition(self._dialog_keys_held), eager=True)
-        def hold(event: KeyPressEvent) -> None:
-            """A key typed at a dialog that isn't settled yet: dropped."""
+        # linked to their parents yet; eager, so it outranks every
+        # non-eager binding of the keys it drops. Each show puts it last
+        # within app.key_bindings, so it outranks the app's other Keys.Any
+        # bindings too; an eager binding on a named key, or a focused
+        # widget's eager Keys.Any binding, still outranks it. The filter
+        # reads the gate when asked: the gate is made with the app, after
+        # these bindings.
+        @kb.add(Keys.Any, filter=Condition(lambda: self._gate.drops()), eager=True)
+        def gate(event: KeyPressEvent) -> None:
+            """A key the gate drops: nothing happens."""
+
+        self._gate_handler = gate
 
         # Expand/collapse — toggle all via manager
         @kb.add(self._expand_key, filter=Condition(self._manager.can_toggle))
@@ -1646,6 +1660,8 @@ class ThinkingPromptSession:
         """
         if self._app_run is not None:
             raise RuntimeError("The session is already running")
+        self._prompt.exit()
+        self._prompt = PromptScope()  # each block starts with the prompt available
         self._print_welcome()
         self._app_task = asyncio.current_task()
         self._typeahead = self._typeahead_ending = self._typed_eof = False
@@ -1656,7 +1672,13 @@ class ThinkingPromptSession:
             self._typeahead = _keys_waiting(self.app.input)
             started.set()
 
-        run = asyncio.ensure_future(self.app.run_async(pre_run=pre_run))
+        # The app's task starts with no dialog's scopes, whoever enters
+        # the block: a task a dialog's button started runs under that
+        # show, and the app handles each key in a copy of this context.
+        # Carried there, that show made the dialog's own Escape and
+        # buttons, shown again, count as late work from it.
+        run = context_without_scopes().run(
+            asyncio.ensure_future, self.app.run_async(pre_run=pre_run))
         run.add_done_callback(self._app_stopped)
         self._app_run = run
         waiting = asyncio.ensure_future(started.wait())
@@ -1670,8 +1692,7 @@ class ThinkingPromptSession:
             waiting.cancel()
         if not started.is_set():
             # The app ended before it started (e.g. no terminal): its error.
-            self._app_run = None
-            self._app_task = None
+            self._let_go_of_app()
             run.result()
         return self
 
@@ -2053,7 +2074,11 @@ class ThinkingPromptSession:
             # When the app stops first (Ctrl+D, exit()), the loop ends by
             # itself: _app_stopped cancels a running handler (once: its
             # cleanup runs to the end) and wakes the prompt with EOFError.
-            loop = asyncio.ensure_future(self._input_loop(effective_handler))
+            # Its task starts with no dialog's scopes too: the handlers it
+            # runs, and their queries, are the session's work, not that of
+            # a show whose button started the task entering the block.
+            loop = context_without_scopes().run(
+                asyncio.ensure_future, self._input_loop(effective_handler))
             try:
                 # wait() rather than await: run_async()'s own cancellation
                 # propagates, and the finally passes it on to the loop.
@@ -2260,6 +2285,11 @@ class ThinkingPromptSession:
         size = self.app.output.get_size()
         rows = manager.box_rows(size.columns, size.rows) if manager is not None else 0
         return Dimension(min=0, preferred=rows, max=rows)
+
+    def _dialog_drawn(self, app: Application) -> None:
+        """After each draw: the open dialog's (DialogManager._after_render)."""
+        if self._dialog_manager is not None:
+            self._dialog_manager._after_render(app)
 
     @property
     def _dialogs(self) -> DialogManager:
@@ -2523,8 +2553,8 @@ class ThinkingPromptSession:
                 ``async with session:``, or while run() or run_async()
                 runs (e.g. from an input handler or a task it started).
                 Also if another dialog is open (one at a time), or this one
-                is open in another session, or when awaited on another
-                event loop than the session's (a thread's own: see
+                is open or closing in another session, or when awaited on
+                another event loop than the session's (a thread's own: see
                 prompt_async()).
             EOFError: If the session stops while the dialog is open, as
                 prompt_async() raises it. A dialog the running query (a

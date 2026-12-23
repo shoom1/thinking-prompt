@@ -18,6 +18,7 @@ from prompt_toolkit.layout.screen import Screen, WritePosition
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.widgets import Label, TextArea
 
+from tests.helpers import open_on
 from thinking_prompt.dialog import ButtonConfig, Dialog
 from thinking_prompt.dialog_inline import MAX_ROWS, build_inline
 from thinking_prompt.fields import CheckboxField, RadioField, SelectField
@@ -151,11 +152,11 @@ class TestBuildInline:
         loop = asyncio.new_event_loop()
         try:
             dialog = Dialog("T", "B", [ButtonConfig("A", result="a", style="class:danger")])
-            dialog._result_future = loop.create_future()
+            future = open_on(dialog, loop)
             view = build_inline(dialog)
             assert view.actions[0].style == "class:danger"
             view.actions[0].on_select()
-            assert dialog._result_future.result() == "a"
+            assert future.result() == "a"
         finally:
             loop.close()
 

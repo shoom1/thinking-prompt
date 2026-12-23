@@ -1,4 +1,4 @@
-prompt_toolkit>=3.0.36
+prompt_toolkit>=3.0.39
 
 # Optional
 rich>=13.7.0,<16

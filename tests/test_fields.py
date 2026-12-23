@@ -22,6 +22,7 @@ from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Button, Label, TextArea
 
 import thinking_prompt
+from tests.helpers import open_on
 from thinking_prompt import (
     ButtonConfig,
     CheckboxField,
@@ -1587,10 +1588,9 @@ class TestChoiceFieldAlone:
         dialog's result, or None if it stays open."""
         loop = asyncio.new_event_loop()
         try:
-            dialog._result_future = loop.create_future()
+            future = open_on(dialog, loop)
             row = dialog._form.controls[0]._group.rows[option]
             _press(row.get_key_bindings(), key, None)
-            future = dialog._result_future
             return future.result() if future.done() else None
         finally:
             loop.close()

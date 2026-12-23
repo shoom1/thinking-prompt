@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
+import threading
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -17,6 +18,8 @@ from prompt_toolkit.formatted_text import ANSI, HTML, FormattedText
 from prompt_toolkit.layout import HSplit, Window
 from prompt_toolkit.widgets import Label
 
+from tests.helpers import open_on
+from thinking_prompt._scopes import call_in
 from thinking_prompt.dialog import (
     ButtonConfig,
     Dialog,
@@ -40,9 +43,8 @@ def _click(dialog: Any, index: int) -> Any:
     """
     loop = asyncio.new_event_loop()
     try:
-        dialog._result_future = loop.create_future()
+        future = open_on(dialog, loop)
         dialog._click_handler(dialog._button_configs()[index])()
-        future = dialog._result_future
         return future.result() if future.done() else _STILL_OPEN
     finally:
         loop.close()
@@ -264,7 +266,7 @@ class TestDialogManager:
     async def test_show_while_dialog_open_raises_and_first_still_resolves(self):
         """show() must refuse a second concurrent dialog.
 
-        Overwriting _current_dialog would orphan the first dialog's
+        Overwriting the open dialog would orphan the first dialog's
         result future — its awaiter would hang forever. Failing loudly
         is the contract; callers must close one dialog before opening
         the next."""
@@ -277,7 +279,6 @@ class TestDialogManager:
         # A running app: show() refuses to open a dialog without one.
         mock_session.app.is_running = True
         mock_session.app.future = asyncio.get_running_loop().create_future()
-        mock_session._since_last_key.return_value = float("inf")  # nobody typing
         manager = DialogManager(mock_session)
 
         first = _message_dialog("First", "body")
@@ -286,9 +287,9 @@ class TestDialogManager:
         # Let show() advance to awaiting the first dialog's result.
         for _ in range(20):
             await asyncio.sleep(0)
-            if manager._current_dialog is first:
+            if manager._opening is not None and manager._opening.dialog is first:
                 break
-        assert manager._current_dialog is first
+        assert manager._opening is not None and manager._opening.dialog is first
 
         with pytest.raises(RuntimeError, match=r"already being shown.*asyncio\.Lock"):
             await manager.show(_message_dialog("Second", "body"))
@@ -296,7 +297,7 @@ class TestDialogManager:
         # The first dialog is unaffected and still resolvable.
         first.set_result("done")
         assert await asyncio.wait_for(show_task, timeout=1) == "done"
-        assert manager._current_dialog is None
+        assert manager._opening is None
 
 
 class TestDialogNeedsRunningSession:
@@ -322,7 +323,7 @@ class TestDialogNeedsRunningSession:
         session = ThinkingPromptSession()
         with pytest.raises(RuntimeError, match=r"needs a running session.*`async with session:`"):
             await asyncio.wait_for(open_dialog(session), timeout=1)
-        assert session._dialogs._current_dialog is None
+        assert session._dialogs._opening is None
 
 
 class TestDialogManagerFailureRecovery:
@@ -334,16 +335,15 @@ class TestDialogManagerFailureRecovery:
         task = asyncio.create_task(session.message_dialog("Next", "ok"))
         for _ in range(20):
             await asyncio.sleep(0)
-            if session._dialogs._current_dialog is not None:
+            if session._dialogs._opening is not None:
                 break
-        session._dialogs._current_dialog.set_result(None)
+        session._dialogs._opening.dialog.set_result(None)
         await asyncio.wait_for(task, timeout=1)
 
     @staticmethod
     def _assert_closed(session) -> None:
         manager = session._dialogs
-        assert manager._current_dialog is None
-        assert manager._visible is False
+        assert manager._opening is None
         assert session.app.layout.has_focus(session._default_buffer)
 
     async def test_failing_build_body_does_not_block_next_dialog(self, running_session):
@@ -352,10 +352,43 @@ class TestDialogManagerFailureRecovery:
                 raise RuntimeError("bug in build_body")
 
         session = running_session
+        broken = Broken()
         with pytest.raises(RuntimeError, match="bug in build_body"):
-            await session.show_dialog(Broken())
+            await session.show_dialog(broken)
 
         self._assert_closed(session)
+        assert broken._opening is None and broken._manager is None
+        await self._show_and_close_message_dialog(session)
+
+    async def test_a_cleanup_that_raises_still_frees_the_slot(self, running_session, monkeypatch):
+        """Taking the dialog down raised: the error comes out of
+        show_dialog(), and the slot and the dialog are free all the same
+        (they were freed last: every later dialog was refused, and this
+        one for good)."""
+        session = running_session
+        manager = session._dialogs
+        close = manager._box.close
+        failed: list[bool] = []
+
+        def close_once_failing() -> None:
+            if not failed:
+                failed.append(True)
+                raise RuntimeError("close failed")
+            close()
+
+        monkeypatch.setattr(manager._box, "close", close_once_failing)
+        dialog = Dialog("T", "B", [ButtonConfig("OK", result="ok")], placement="box")
+        task = asyncio.create_task(session.show_dialog(dialog))
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if manager._opening is not None:
+                break
+        dialog.set_result("ok")
+        with pytest.raises(RuntimeError, match="close failed"):
+            await asyncio.wait_for(task, timeout=1)
+
+        assert manager._opening is None
+        assert dialog._opening is None and dialog._manager is None
         await self._show_and_close_message_dialog(session)
 
     async def test_dialog_with_nothing_focusable_raises_clear_error(self, running_session):
@@ -410,8 +443,7 @@ class TestDialogEdgeCases:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
-            future = loop.create_future()
-            dialog._result_future = future
+            future = open_on(dialog, loop)
 
             dialog.set_result("first")
             dialog.set_result("second")  # Should be ignored
@@ -419,6 +451,43 @@ class TestDialogEdgeCases:
             assert future.result() == "first"
         finally:
             loop.close()
+
+    async def test_a_set_result_from_an_earlier_shows_work_says_why_it_answers_nothing(self, caplog):
+        """Review 6 finding 8a: a set_result() from work an earlier show
+        started answered nothing without a word; a debug line names the
+        dialog and says why."""
+        import logging
+
+        dialog = Dialog("Deploy", "Sure?", [ButtonConfig("OK", result=True)])
+        loop = asyncio.get_running_loop()
+        open_on(dialog, loop)
+        earlier = dialog._opening
+        assert earlier is not None
+        earlier.exit()
+        current = open_on(dialog, loop)  # shown again
+        with caplog.at_level(logging.DEBUG, logger="thinking_prompt"):
+            call_in(earlier, lambda: dialog.set_result("late"))
+        assert not current.done()
+        [record] = [r for r in caplog.records if r.name == "thinking_prompt.dialog"]
+        assert record.levelno == logging.DEBUG
+        assert "'Deploy'" in record.getMessage()
+        assert "work an earlier show of it started" in record.getMessage()
+
+
+    async def test_a_result_posted_from_a_thread_answers_the_open_show(self):
+        """Review 7 finding 14: the README's rule for a thread is to post
+        its result to the loop, ``loop.call_soon_threadsafe(dialog.set_result,
+        value)``. From a threading.Thread that has no show's scope it answers
+        the show that's open."""
+        dialog = Dialog("Check", "Checking...", [ButtonConfig("Cancel", result="cancel")])
+        loop = asyncio.get_running_loop()
+        future = open_on(dialog, loop)
+        worker = threading.Thread(target=lambda: loop.call_soon_threadsafe(dialog.set_result, "checked"))
+        worker.start()
+        try:
+            assert await asyncio.wait_for(future, timeout=2) == "checked"
+        finally:
+            worker.join()
 
 
 class TestDialog:
@@ -611,7 +680,7 @@ class TestDialogButtons:
         with caplog.at_level(logging.ERROR, logger="thinking_prompt"):
             d._click_handler(d._button_configs()[0])()
 
-        assert d._result_future is not None and not d._result_future.done()
+        assert d._opening is not None and not d._opening.future.done()
         last = session._display.transcript.iter_entries()[-1]
         assert last.text == "[ERROR] Dialog button error: KeyError: 'x'\n"
         assert any(r.exc_info and r.exc_info[0] is KeyError for r in caplog.records)
@@ -635,7 +704,7 @@ class TestDialogButtons:
         with caplog.at_level(logging.ERROR, logger="thinking_prompt"):
             d._accept_choice()
 
-        assert d._result_future is not None and not d._result_future.done()
+        assert d._opening is not None and not d._opening.future.done()
         last = session._display.transcript.iter_entries()[-1]
         assert last.text == "[ERROR] Dialog button error: KeyError: 'x'\n"
         assert any(r.exc_info and r.exc_info[0] is KeyError for r in caplog.records)
@@ -661,7 +730,7 @@ class TestDialogButtons:
         with caplog.at_level(logging.ERROR, logger="thinking_prompt"):
             d._click_handler(d._button_configs()[0])()
 
-        assert d._result_future is not None and not d._result_future.done()
+        assert d._opening is not None and not d._opening.future.done()
         last = session._display.transcript.iter_entries()[-1]
         assert last.text == (
             "[ERROR] Dialog button error: TypeError: button handler returned "
@@ -677,7 +746,8 @@ class TestDialogButtons:
             task = asyncio.create_task(session.show_dialog(d))
             for _ in range(20):
                 await asyncio.sleep(0)
-                if session._dialogs._current_dialog is d:
+                opening = session._dialogs._opening
+                if opening is not None and opening.dialog is d:
                     break
             d.set_result(expected)
             assert await asyncio.wait_for(task, timeout=1) == expected
@@ -694,7 +764,7 @@ class TestRemovedApi:
             TypeError, match=r"takes a thinking_prompt\.Dialog, got dict\..*DialogConfig was removed"
         ):
             await session.show_dialog({"title": "x"})
-        assert session._dialogs._current_dialog is None
+        assert session._dialogs._opening is None
 
     async def test_show_dialog_rejects_prompt_toolkit_dialog_widget(self):
         from prompt_toolkit.widgets import Dialog as PTDialog
@@ -705,7 +775,7 @@ class TestRemovedApi:
         session = ThinkingPromptSession()
         with pytest.raises(TypeError, match=r"got prompt_toolkit\.widgets\.dialogs\.Dialog"):
             await session.show_dialog(PTDialog(body=Label("x")))
-        assert session._dialogs._current_dialog is None
+        assert session._dialogs._opening is None
 
     async def test_show_dialog_rejects_the_class_itself(self):
         from thinking_prompt import ThinkingPromptSession
@@ -713,7 +783,7 @@ class TestRemovedApi:
         session = ThinkingPromptSession()
         with pytest.raises(TypeError, match=r"takes a Dialog instance, got the class Dialog"):
             await session.show_dialog(Dialog)
-        assert session._dialogs._current_dialog is None
+        assert session._dialogs._opening is None
 
 
 class TestPlacement:
@@ -747,9 +817,11 @@ class TestPlacement:
         task = asyncio.create_task(session.show_dialog(dialog))
         for _ in range(20):
             await asyncio.sleep(0)
-            if session._dialogs._current_dialog is dialog:
+            opening = session._dialogs._opening
+            if opening is not None and opening.dialog is dialog:
                 break
-        assert session._dialogs._current_dialog is dialog
+        opening = session._dialogs._opening
+        assert opening is not None and opening.dialog is dialog
         return task
 
     async def test_dialog_placement_wins_over_the_session_default(self, run_session):
@@ -785,14 +857,14 @@ class TestPlacement:
             await asyncio.wait_for(
                 running_session.show_dialog(Bad("T", "B", [ButtonConfig("OK")])), timeout=1
             )
-        assert running_session._dialogs._current_dialog is None
+        assert running_session._dialogs._opening is None
 
     async def test_inline_dialog_with_nothing_focusable_raises(self, running_session):
         with pytest.raises(ValueError, match="nothing to focus"):
             await asyncio.wait_for(
                 running_session.show_dialog(Dialog("Empty", "hi", placement="inline")), timeout=1
             )
-        assert running_session._dialogs._current_dialog is None
+        assert running_session._dialogs._opening is None
         assert running_session._dialogs.inline_view is None
 
 

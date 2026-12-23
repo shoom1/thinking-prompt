@@ -548,13 +548,50 @@ result = await session.show_dialog(Dialog(
 
 A button either returns a fixed `result` or runs a `handler`, which decides
 what happens: `set_result(...)` or `cancel()` closes the dialog, and doing
-nothing keeps it open (while input is invalid, say). `set_result()`
-answers the show that's open when it's called, so if a button starts work
-that can finish after the dialog closed, make a new `Dialog` each time.
-For a form, give the dialog `fields` and read what they hold with
-`dialog.values`; for other content, pass any prompt_toolkit container as
-`body`, or subclass `Dialog` and override `build_body()` /
-`get_buttons()`:
+nothing keeps it open (while input is invalid, say). A handler is a regular
+function. To run async work, start a task in a named function, keep a
+reference to it, and return `None`:
+
+```python
+background = set()
+
+def save():
+    task = asyncio.create_task(save_all())
+    background.add(task)
+    task.add_done_callback(background.discard)
+
+ButtonConfig("Save", handler=save)
+```
+
+A handler that returns an awaitable (`lambda: asyncio.create_task(...)`)
+is reported as an error, and a task it already started still runs.
+
+A handler can start work that calls `set_result()` later, a check, say.
+If a `ButtonConfig` handler started the work as an asyncio task, its
+`set_result()` answers nothing once that show has closed, even if the
+same `Dialog` is open again. This covers the tasks those tasks start,
+`asyncio.to_thread()`, and the loop callbacks a handler registers
+(`loop.call_later()`, a future's `add_done_callback()`, also one on a
+`run_in_executor()` future). A thread must not call `set_result()`
+itself: post it to the loop with
+`loop.call_soon_threadsafe(dialog.set_result, value)`. Called in the
+thread, it answers only when something else wakes the loop, and in
+asyncio's debug mode (`python -X dev`) it raises `RuntimeError` in the
+thread, after which the dialog can't be answered, closed or cancelled.
+A result a `threading.Thread` or `run_in_executor()` posts, or a key
+handler of a widget of your own in the `body` sets, answers whichever
+show of the `Dialog` is open, even when a `ButtonConfig` handler started
+the work. (Where a thread inherits its context, as in Python 3.14's
+`-X thread_inherit_context=1` and the free-threaded build, a thread a
+handler starts, and a `call_soon_threadsafe()` it makes, answer nothing
+once the show has closed. An executor's threads keep the show that first
+started them, so a kept `Dialog`'s later shows get no answer from them.)
+Give such work a new `Dialog` for each show.
+
+For a form, give the dialog
+`fields` and read what they hold with `dialog.values`; for other content,
+pass any prompt_toolkit container as `body`, or subclass `Dialog` and
+override `build_body()` / `get_buttons()`:
 
 ```python
 from thinking_prompt import ButtonConfig, Dialog, TextField
@@ -577,16 +614,87 @@ name = await session.show_dialog(LoginDialog())
 ```
 
 Escape closes any dialog and returns `None` (or the dialog's
-`escape_result`). To require a button press instead, pass
-`escapable=False` to `Dialog(...)`, or set `escapable = False` on a
-subclass.
+`escape_result`). So does an Escape read together with a letter
+(Alt+letter, or a letter typed right after Escape); one read together
+with an arrow (Alt+arrow) is ignored. To require a button press instead,
+pass `escapable=False` to `Dialog(...)`, or set `escapable = False` on a
+subclass. A dialog reads Escape at once: while one is open, the wait that
+tells a lone Escape from the start of another key (an arrow sends Escape
+and more) is 0.05 s, not the usual 0.5 s. On a slow connection, the parts
+of a key that arrive more than 0.05 s apart can read as Escape, which
+closes the dialog. The usual waits come back when it closes; a
+`timeoutlen` or `ttimeoutlen` your app sets meanwhile stays.
 
-A dialog takes no keys until it has been drawn, and while the typing that
-was going on as it opened continues, it ignores the keys that answer it
-(Enter, Space, Escape, letters, digits): a sentence typed on as an
-approval opens can't answer it. The first key after a pause goes through. A headless test
-that types at a dialog waits for it to be drawn, and types 0.4 s after
-the line that opened it.
+A dialog takes no keys until it has been drawn. While a "Terminal too
+small" notice stands in for it (or prompt_toolkit's own "Window too small",
+which a dialog with no room can show instead), it takes only Escape (if
+it's escapable) and Ctrl+C.
+
+After its first draw, and after it's drawn again following a notice, a
+dialog ignores the keys that answer it (Enter, Space, Escape, letters,
+digits, a paste) until 0.4 s pass with no key. So a sentence typed on as
+an approval opens, or an Enter pressed twice, can't answer it. The arrows,
+Home/End, PgUp/PgDn, Tab and Shift+Tab move meanwhile, and they count as
+keys for the 0.4 s. Left and Right on a `CheckboxField` or `SelectField`
+change its value, so there they're ignored meanwhile too; elsewhere
+(between buttons, say) they move. A widget of your own in the `body`
+whose moving keys change its value (prompt_toolkit's
+`RadioList(select_on_focus=True)`, from 3.0.52, where Up and Down pick) does so while
+the dialog settles: only the library's fields wait. This wait assumes
+asyncio's own event loop: under uvloop, a loop held up (by blocking code,
+say) can end it before keys already typed are read.
+
+For 0.4 s after a field edit ends, Escape is ignored, so a second Escape
+doesn't close the form. On an inline dialog with the cursor on a row, so
+are the number keys of its actions, which would run one (Save, say) with
+the edit just made. Other keys act at once, and a form can be filled at a
+normal pace. An ignored key doesn't extend the 0.4 s, and an Escape read
+together with a letter is ignored with it.
+
+Ctrl+C at a dialog cancels the running handler or query, also during the
+dialog's 0.4 s wait or while a notice stands in for it, and a dialog that handler or
+query awaits closes with it. A dialog a background task shows stays open:
+Escape or a button closes it (an `escapable=False` one under the notice
+stays until the terminal is big enough).
+
+After a dialog closes, Enter at the prompt does nothing until the user
+types a key or 0.4 s pass with no key (also after a dialog the user saw
+only as its notice): what they type meanwhile is kept,
+and Enter then sends the whole line.
+
+Two-key bindings (Ctrl+X Ctrl+K) work in a dialog once it has settled;
+before that, their first key is ignored like any key that answers it. A key
+binding you add with `eager=True` outranks a dialog's keys, also while it
+settles (one on `Keys.Any` doesn't). A `Dialog` shows in one place at a
+time: showing one whose last show hasn't finished closing raises
+`RuntimeError`.
+
+A headless test that types at a dialog (through a prompt_toolkit pipe
+input) waits for the dialog's first draw, then 0.5 s, before a key that
+answers it:
+
+```python
+from prompt_toolkit.enums import DEFAULT_BUFFER
+
+drawn = asyncio.Event()
+
+def on_render(app):
+    if not app.layout.has_focus(DEFAULT_BUFFER):  # a dialog has the keys
+        drawn.set()
+
+session.app.after_render += on_render
+pipe.send_text("deploy\r")  # your handler asks with a dialog
+await drawn.wait()
+await asyncio.sleep(0.5)
+pipe.send_text("\r")  # presses its focused button
+```
+
+For a second dialog, call `drawn.clear()` right after the `send_text()`
+that answers the first, then wait again as above: `drawn` is still set
+from the first draw.
+
+Before an Escape, or an inline dialog's number key, wait 0.6 s after the
+key that ends a field edit (Enter or Escape); other keys don't need it.
 
 A `Dialog` needs something to take keyboard focus: a button, a field, or
 a focusable body (a `TextArea`, say). Otherwise `show_dialog()` raises
@@ -627,9 +735,10 @@ await session.show_dialog(Dialog("Pick", "Which one?", buttons, placement="inlin
 ```
 
 One cursor walks every row: ↑↓ move (Tab / Shift+Tab too), Enter runs the
-highlighted action, 1–9 run an action directly, Esc closes an escapable
-dialog. Fields are edited in place: ←→ change a selector, Enter opens a
-dropdown's menu, Space toggles a checkbox, Enter edits a text field.
+highlighted action, 1–9 run an action directly (not for 0.4 s after a
+field edit ends), Esc closes an escapable dialog. Fields are edited in
+place: ←→ change a selector, Enter opens a dropdown's menu, Space toggles a
+checkbox, Enter edits a text field.
 
 Check, radio and choice lists show one option per line, in both styles:
 
@@ -853,11 +962,12 @@ cover private names (one leading `_`), the modules inside the package
 (import from `thinking_prompt` itself), the prompt_toolkit style classes
 the style fields are applied to (`to_style_dict()` lists them), or what's
 inside `session.app`: that's prompt_toolkit's `Application`, and the
-layout the session builds in it can change in any release. Two ways in
+layout the session builds in it can change in any release. Three ways in
 are covered: a key binding added to `session.app.key_bindings` works at
-the prompt, while a handler runs and in a dialog, and
+the prompt, while a handler runs and in a dialog;
 `session.app.layout.get_buffer_by_name(DEFAULT_BUFFER)` is the input line
-(see [Key Bindings](#key-bindings)).
+(see [Key Bindings](#key-bindings)); and `session.app.after_render` is
+prompt_toolkit's event fired after each draw (see [Dialogs](#dialogs)).
 
 The texts the session prints and draws (hints, labels, its error lines)
 and the messages of the exceptions it raises aren't covered: match an
@@ -874,6 +984,7 @@ removed (coming from 0.3? Its notes are in the
 | 0.4 | 0.5 |
 |---|---|
 | Python 3.9 | Python 3.10 or later |
+| `prompt_toolkit 3.0.36` | `prompt_toolkit 3.0.39 or later` |
 | `ThinkingPromptSession(max_thinking_height=N)` | `thinking_max_lines=N` |
 | `ThinkingPromptSession(echo_thinking=...)` | `thinking_echo=...` |
 | `ThinkingPromptSession(history_limit=N)` | `transcript_limit=N` |
@@ -912,6 +1023,7 @@ removed (coming from 0.3? Its notes are in the
 | Ctrl+D while a handler runs: exits | Stop the handler with Ctrl+C first: Ctrl+D exits at an idle prompt |
 | `session.exit()` in a handler cancels the handler at its next `await` | The handler runs to its end, then the session stops (Ctrl+C still cancels it). From anywhere else, `exit()` stops the session at once, as before |
 | A dialog open when the session exits raises `asyncio.CancelledError` | `EOFError`, as `prompt_async()` raises it. A dialog the running handler awaits is cancelled with the handler, as before: the session stopping cancels it |
+| A dialog took keys as soon as it opened (a sentence typed on as it opened could answer it), under the "Terminal too small" notice too, and Enter at the prompt right after it closed sent the line | It ignores the keys that answer it (Enter, Space, Escape, letters, digits) until it has been drawn and 0.4 s pass with no key, and Escape (and, inline, the number keys of its actions) for 0.4 s after a field edit; under the notice only Escape and Ctrl+C work; Enter at the prompt waits until the user types or 0.4 s pass. A test that types at a dialog waits for its first draw, then 0.5 s (see [Dialogs](#dialogs)) |
 | Style field `history`, classes `history.*` (`history.user-message`, ...) | `transcript`, `transcript.*` (`transcript.user-message`, ...). The class names aren't covered by [Stability](#stability): style with the field |
 | Style fields `radio_list`, `radio_selected`, `checkbox_list`, `checkbox_selected` (classes `radio-*`, `checkbox-*`) | Drop them: the dialog fields use the `field_*` styles |
 

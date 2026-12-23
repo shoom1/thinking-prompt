@@ -35,6 +35,7 @@ from .transcript import Transcript
 from .types import ContentFormat
 
 if TYPE_CHECKING:
+    from prompt_toolkit.formatted_text.base import OneStyleAndTextTuple
     from prompt_toolkit.output import ColorDepth, Output
 
 __all__ = ["Display"]
@@ -53,10 +54,18 @@ def _shown_safe(content: AnyFormattedText) -> FormattedText:
     but in an escape the app marked zero-width (\\x01...\\x02 in an ANSI()),
     which prompt_toolkit writes as given: the app's own (a hyperlink)."""
     return FormattedText(
-        fragment if "[ZeroWidthEscape]" in fragment[0]
-        else (fragment[0], fragment[1].translate(_CONTROLS), *fragment[2:])
-        for fragment in to_formatted_text(content, auto_convert=True)
+        _safe_fragment(fragment) for fragment in to_formatted_text(content, auto_convert=True)
     )
+
+
+def _safe_fragment(fragment: OneStyleAndTextTuple) -> OneStyleAndTextTuple:
+    """``fragment`` with no control character in its text, its mouse
+    handler (if any) kept; a zero-width escape as it is."""
+    if "[ZeroWidthEscape]" in fragment[0]:
+        return fragment
+    if len(fragment) == 3:
+        return (fragment[0], fragment[1].translate(_CONTROLS), fragment[2])
+    return (fragment[0], fragment[1].translate(_CONTROLS))
 
 
 class Display:
