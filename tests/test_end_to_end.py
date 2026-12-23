@@ -7949,6 +7949,12 @@ class TestAKeyOnItsWayWhenCodeClosesADialog:
                     await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
                     processor = session.app.key_processor
                     if escape is not None:
+                        # Past the first moment of being available, where an
+                        # Escape reaching the key processor is one pressed
+                        # while it settled, and dropped (on a 15.6 ms clock,
+                        # Windows before Python 3.13, the 0.05 s the input
+                        # holds it doesn't take it past that).
+                        await asyncio.sleep(2 * scopes_module._DIALOG_TTIMEOUTLEN)
                         mark = reads[0]
                         inp.send_text(ESCAPE)  # the user cancels...
                         if escape == "parser":
