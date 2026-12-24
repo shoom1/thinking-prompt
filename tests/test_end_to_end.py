@@ -4023,14 +4023,16 @@ class TestCtrlCAtADialog:
 
     @pytest.mark.parametrize("placement", ["box", "inline"])
     @pytest.mark.parametrize("field", ["text", "dropdown"])
+    @pytest.mark.parametrize("how", ["ctrl-c", "sigint"])
     async def test_in_a_field_edit_it_ends_the_edit_as_escape_does(
-        self, quiet_time: float, placement: str, field: str
+        self, quiet_time: float, placement: str, field: str, how: str
     ):
         """Ctrl+C in a field edit (a text field's, a dropdown's open menu)
-        ends it, the value as before, and the dialog stays open. A second
-        Ctrl+C read within the quiet time after the edit ended is dropped:
-        pressed before the user saw the first one end the edit, it would
-        close the form. One after it closes the dialog."""
+        ends it, the value as before, and the dialog stays open; as SIGINT
+        too (the field's binding, not the dialog's, which closes the form).
+        A second Ctrl+C read within the quiet time after the edit ended is
+        dropped: pressed before the user saw the first one end the edit, it
+        would close the form. One after it closes the dialog."""
         got: list[Any] = []
         if field == "text":
             first: Field = TextField("first", "Name", default="ann")
@@ -4061,16 +4063,16 @@ class TestCtrlCAtADialog:
                 mark = counter.count
                 inp.send_text(edit)
                 await counter.reaches(mark + keys)
-                inp.send_text(CTRL_C)
+                press_ctrl_c(session, inp, how)
                 await counter.reaches(mark + keys + 1)
                 assert not dialog._is_editing()
                 assert dialog.values["first"] == before
                 assert opening.is_open
-                inp.send_text(CTRL_C)  # at once
+                press_ctrl_c(session, inp, how)  # at once
                 await counter.reaches(mark + keys + 2)
                 assert opening.is_open and got == []
                 await asyncio.sleep(quiet_time * 1.5)  # the user sees the edit gone
-                inp.send_text(CTRL_C)
+                press_ctrl_c(session, inp, how)
                 await wait_until(lambda: got == ["kept"])
 
             await run_with(session, handler, script)

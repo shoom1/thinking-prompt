@@ -282,11 +282,12 @@ async def test_ctrl_c_at_a_drawn_dialog_waits_until_it_is_available(monkeypatch,
 
 
 async def test_a_cancel_from_code_closes_it_for_a_key_read_in_the_same_turn():
-    """Review 7 finding 2: a cancel of its awaiter (session.exit(), a task
-    cancelled elsewhere) cancels its future at once, and the callback that
-    marks it unavailable waits for the next loop turn: a key read in the
-    same turn found it open (an Enter pressed its button). It's closed
-    once its future is done: the key is dropped (G5)."""
+    """Guard (review 7 finding 2): a cancel of its awaiter (session.exit(),
+    a task cancelled elsewhere) cancels its future at once, and the
+    callback that marks it unavailable waits for the next loop turn: a key
+    read in the same turn found it open (an Enter pressed its button). It's
+    closed once its future is done: the key is dropped (G5). (Ctrl+C no
+    longer cancels the awaiter: it answers the dialog in its own turn.)"""
     opening = _opening()
     try:
         opening.drawn(itself=True)
@@ -490,6 +491,22 @@ async def test_soon_after_an_edit_ends_a_ctrl_c_waits_as_an_escape_does(monkeypa
         clock.now += 0.25  # 0.35 s after the edit's end
         assert _read(gate, Keys.ControlC) is False
         assert _read(gate, Keys.SIGINT) is False
+    finally:
+        opening.exit()
+
+
+async def test_a_ctrl_c_read_just_after_it_became_available_is_taken(monkeypatch):
+    """Guard: the rule for an Escape read sooner than _DIALOG_TTIMEOUTLEN
+    after the dialog became available (pressed while it settled, held by
+    the terminal) is Escape's alone: the terminal doesn't hold a Ctrl+C.
+    One read 0.01 s after it became available gets through, and the
+    dialog stays available."""
+    opening, gate, clock = _just_available(monkeypatch)
+    try:
+        clock.now += 0.01
+        assert _read(gate, Keys.ControlC) is False
+        assert _read(gate, Keys.SIGINT) is False
+        assert opening.state is State.AVAILABLE
     finally:
         opening.exit()
 
