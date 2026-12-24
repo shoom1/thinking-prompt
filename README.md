@@ -658,7 +658,10 @@ edit ends; in a field edit it ends the edit. The handler or query that
 awaits the dialog isn't cancelled: `show_dialog()` returns
 `escape_result`, and its code goes on. A second Ctrl+C, at the prompt,
 stops it. A dialog a background task shows closes the same way, and the
-line typed at the prompt under it stays.
+line typed at the prompt under it stays. Take `escape_result` as the
+user's no: a handler that asks again on it, or opens dialog after dialog,
+can't be stopped from the keyboard (each Ctrl+C closes one dialog; only
+one at the prompt stops the handler).
 
 After a dialog closes, Enter at the prompt does nothing until the user
 types a key or 0.4 s pass with no key (also after a dialog the user saw
