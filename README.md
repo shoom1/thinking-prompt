@@ -151,7 +151,7 @@ docstring: `help(ThinkingPromptSession)`.
 | Key | Action |
 |-----|--------|
 | Ctrl+T | Expand/collapse all thinking boxes (while one is open) |
-| Ctrl+C | Cancel the running handler or query, and the lines queued behind it; at an idle prompt, clear the line. Never exits |
+| Ctrl+C | Cancel the running handler or query, and the lines queued behind it; at an idle prompt, clear the line; at a dialog, close it as Escape does (the handler goes on). Never exits |
 | Ctrl+D | Exit, at an empty prompt with nothing running (Ctrl+C stops it first) |
 
 Rebind Ctrl+T with `expand_key=` (see [Session Options](#session-options)), to any key but the session's own: Ctrl+C, Ctrl+D and Enter.
@@ -615,15 +615,15 @@ name = await session.show_dialog(LoginDialog())
 
 Escape closes any dialog and returns `None` (or the dialog's
 `escape_result`). So does an Escape read together with a letter
-(Alt+letter, or a letter typed right after Escape); one read together
-with an arrow (Alt+arrow) is ignored. To require a button press instead,
-pass `escapable=False` to `Dialog(...)`, or set `escapable = False` on a
-subclass. A dialog reads Escape at once: while one is open, the wait that
-tells a lone Escape from the start of another key (an arrow sends Escape
-and more) is 0.05 s, not the usual 0.5 s. On a slow connection, the parts
-of a key that arrive more than 0.05 s apart can read as Escape, which
-closes the dialog. The usual waits come back when it closes; a
-`timeoutlen` or `ttimeoutlen` your app sets meanwhile stays.
+(Alt+letter, or a letter typed right after Escape); one read together with
+an arrow (Alt+arrow) is ignored. To require a button press (or Ctrl+C)
+instead, pass `escapable=False` to `Dialog(...)`, or set
+`escapable = False` on a subclass. A dialog reads Escape at once: while
+one is open, the wait that tells a lone Escape from the start of another
+key (an arrow sends Escape and more) is 0.05 s, not the usual 0.5 s. On a
+slow connection, the parts of a key that arrive more than 0.05 s apart can
+read as Escape, which closes the dialog. The usual waits come back when it
+closes; a `timeoutlen` or `ttimeoutlen` your app sets meanwhile stays.
 
 A dialog takes no keys until it has been drawn. While a "Terminal too
 small" notice stands in for it (or prompt_toolkit's own "Window too small",
@@ -631,31 +631,37 @@ which a dialog with no room can show instead), it takes only Escape (if
 it's escapable) and Ctrl+C.
 
 After its first draw, and after it's drawn again following a notice, a
-dialog ignores the keys that answer it (Enter, Space, Escape, letters,
-digits, a paste) until 0.4 s pass with no key. So a sentence typed on as
-an approval opens, or an Enter pressed twice, can't answer it. The arrows,
-Home/End, PgUp/PgDn, Tab and Shift+Tab move meanwhile, and they count as
-keys for the 0.4 s. Left and Right on a `CheckboxField` or `SelectField`
-change its value, so there they're ignored meanwhile too; elsewhere
-(between buttons, say) they move. A widget of your own in the `body`
-whose moving keys change its value (prompt_toolkit's
-`RadioList(select_on_focus=True)`, from 3.0.52, where Up and Down pick) does so while
-the dialog settles: only the library's fields wait. This wait assumes
-asyncio's own event loop: under uvloop, a loop held up (by blocking code,
-say) can end it before keys already typed are read.
+dialog ignores the keys that answer it (Enter, Space, Escape, Ctrl+C,
+letters, digits, a paste) until 0.4 s pass with no key. So a sentence
+typed on as an approval opens, or an Enter pressed twice, can't answer it.
+The arrows, Home/End, PgUp/PgDn, Tab and Shift+Tab move meanwhile, and
+they count as keys for the 0.4 s. Left and Right on a `CheckboxField` or
+`SelectField` change its value, so there they're ignored meanwhile too;
+elsewhere (between buttons, say) they move. A widget of your own in the
+`body` whose moving keys change its value (prompt_toolkit's
+`RadioList(select_on_focus=True)`, from 3.0.52, where Up and Down pick)
+does so while the dialog settles: only the library's fields wait. This
+wait assumes asyncio's own event loop: under uvloop, a loop held up (by
+blocking code, say) can end it before keys already typed are read.
 
-For 0.4 s after a field edit ends, Escape is ignored, so a second Escape
-doesn't close the form. On an inline dialog with the cursor on a row, so
-are the number keys of its actions, which would run one (Save, say) with
-the edit just made. Other keys act at once, and a form can be filled at a
-normal pace. An ignored key doesn't extend the 0.4 s, and an Escape read
-together with a letter is ignored with it.
+For 0.4 s after a field edit ends, Escape and Ctrl+C are ignored, so a
+second one doesn't close the form. On an inline dialog with the cursor on
+a row, so are the number keys of its actions, which would run one (Save,
+say) with the edit just made. Other keys act at once, and a form can be
+filled at a normal pace. An ignored key doesn't extend the 0.4 s, and an
+Escape read together with a letter is ignored with it.
 
-Ctrl+C at a dialog cancels the running handler or query, also during the
-dialog's 0.4 s wait or while a notice stands in for it, and a dialog that handler or
-query awaits closes with it. A dialog a background task shows stays open:
-Escape or a button closes it (an `escapable=False` one under the notice
-stays until the terminal is big enough).
+Ctrl+C closes a dialog as Escape does, with its `escape_result`, and an
+`escapable=False` one too (also under the notice). It waits as Escape
+does: ignored during the dialog's 0.4 s wait, and for 0.4 s after a field
+edit ends; in a field edit it ends the edit. The handler or query that
+awaits the dialog isn't cancelled: `show_dialog()` returns
+`escape_result`, and its code goes on. A second Ctrl+C, at the prompt,
+stops it. A dialog a background task shows closes the same way, and the
+line typed at the prompt under it stays. Take `escape_result` as the
+user's no: a handler that asks again on it, or opens dialog after dialog,
+can't be stopped from the keyboard (each Ctrl+C closes one dialog; only
+one at the prompt stops the handler).
 
 After a dialog closes, Enter at the prompt does nothing until the user
 types a key or 0.4 s pass with no key (also after a dialog the user saw
@@ -1023,7 +1029,8 @@ removed (coming from 0.3? Its notes are in the
 | Ctrl+D while a handler runs: exits | Stop the handler with Ctrl+C first: Ctrl+D exits at an idle prompt |
 | `session.exit()` in a handler cancels the handler at its next `await` | The handler runs to its end, then the session stops (Ctrl+C still cancels it). From anywhere else, `exit()` stops the session at once, as before |
 | A dialog open when the session exits raises `asyncio.CancelledError` | `EOFError`, as `prompt_async()` raises it. A dialog the running handler awaits is cancelled with the handler, as before: the session stopping cancels it |
-| A dialog took keys as soon as it opened (a sentence typed on as it opened could answer it), under the "Terminal too small" notice too, and Enter at the prompt right after it closed sent the line | It ignores the keys that answer it (Enter, Space, Escape, letters, digits) until it has been drawn and 0.4 s pass with no key, and Escape (and, inline, the number keys of its actions) for 0.4 s after a field edit; under the notice only Escape and Ctrl+C work; Enter at the prompt waits until the user types or 0.4 s pass. A test that types at a dialog waits for its first draw, then 0.5 s (see [Dialogs](#dialogs)) |
+| Ctrl+C at a dialog cancelled the running handler or query (a dialog a background task showed stayed open) | It closes the dialog as Escape does: `show_dialog()` returns `escape_result`, from an `escapable=False` dialog too, and the handler goes on; a second Ctrl+C, at the prompt, stops it. Code after an `escapable=False` dialog must take its `escape_result` |
+| A dialog took keys as soon as it opened (a sentence typed on as it opened could answer it), under the "Terminal too small" notice too, and Enter at the prompt right after it closed sent the line | It ignores the keys that answer it (Enter, Space, Escape, Ctrl+C, letters, digits) until it has been drawn and 0.4 s pass with no key, and Escape and Ctrl+C (and, inline, the number keys of its actions) for 0.4 s after a field edit; under the notice only Escape and Ctrl+C work; Enter at the prompt waits until the user types or 0.4 s pass. A test that types at a dialog waits for its first draw, then 0.5 s (see [Dialogs](#dialogs)) |
 | Style field `history`, classes `history.*` (`history.user-message`, ...) | `transcript`, `transcript.*` (`transcript.user-message`, ...). The class names aren't covered by [Stability](#stability): style with the field |
 | Style fields `radio_list`, `radio_selected`, `checkbox_list`, `checkbox_selected` (classes `radio-*`, `checkbox-*`) | Drop them: the dialog fields use the `field_*` styles |
 

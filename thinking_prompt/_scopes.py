@@ -44,12 +44,15 @@ _SETTLE_SECONDS = 0.4
 # text: at a dialog, Escape is the safe answer.
 _DIALOG_TTIMEOUTLEN = 0.05
 
-# Keys a dialog lets through while it settles: Ctrl+C stops the query (and the
-# dialog with it), the rest aren't typing.
-_PASSED_KEYS = frozenset({
-    Keys.ControlC, Keys.SIGINT, Keys.CPRResponse,
-    Keys.Vt100MouseEvent, Keys.WindowsMouseEvent,
-})
+# Keys that are never typing: they reach their binding at any time (G1), at
+# a dialog that settles too.
+_PASSED_KEYS = frozenset({Keys.CPRResponse, Keys.Vt100MouseEvent, Keys.WindowsMouseEvent})
+
+# Ctrl+C, and SIGINT: how it comes while the session prints (the terminal in
+# cooked mode). At the prompt it stops the query and isn't typing; at a
+# dialog it closes the dialog as Escape does, so it waits as Escape does.
+# Never the rest of an Alt key (G6): no key sends Escape and Ctrl+C.
+_CTRL_C_KEYS = frozenset({Keys.ControlC, Keys.SIGINT})
 
 # Keys that move the cursor or the focus and answer nothing: a dialog lets
 # them through once drawn, while the typing goes on too, so the focus is
@@ -182,10 +185,10 @@ class Opening(Scope):
     key read, and entered again when a notice is drawn in its place (the
     terminal shrank) or an Escape pressed while it settled is read once
     it's available (settle_again); unavailable once its result is set (a
-    button, Escape, set_result(), EOFError, a cancel); exited when the
-    manager frees its slot, before the dialog is taken down. For the quiet
-    time after a field edit in it ends, an Escape waits, and inline a digit
-    that runs a numbered action (edit_just_ended)."""
+    button, Escape, Ctrl+C, set_result(), EOFError, a cancel); exited when
+    the manager frees its slot, before the dialog is taken down. For the
+    quiet time after a field edit in it ends, an Escape or a Ctrl+C waits,
+    and inline a digit that runs a numbered action (edit_just_ended)."""
 
     def __init__(
         self,
@@ -212,9 +215,10 @@ class Opening(Scope):
     @property
     def is_open(self) -> bool:
         # Closed once its future is done, whoever did it: a cancel of its
-        # awaiter (Ctrl+C) cancels the future at once, and the callback
-        # that marks it unavailable waits for the next loop turn. A key
-        # read with the Ctrl+C found it open (and pressed a button).
+        # awaiter (session.exit(), a task cancelled elsewhere) cancels the
+        # future at once, and the callback that marks it unavailable waits
+        # for the next loop turn. A key read in that turn found it open
+        # (and pressed a button).
         return super().is_open and not self.future.done()
 
     def drawn(self, itself: bool) -> None:
@@ -222,8 +226,8 @@ class Opening(Scope):
         starts the quiet time. A render that drew something else in its
         place (a box's "Terminal too small" notice, prompt_toolkit's "Window
         too small") isn't its draw: a notice is shown, and a dialog drawn
-        before drops back to not shown (only Escape gets through); it
-        settles anew at its next draw as itself."""
+        before drops back to not shown (only Escape and Ctrl+C get
+        through); it settles anew at its next draw as itself."""
         if not self.is_open:
             return
         if itself:
@@ -257,23 +261,24 @@ class Opening(Scope):
         self.editing = editing
 
     def edit_ended(self) -> None:
-        """A field edit in it has ended (Enter kept it, Escape dropped it).
-        Its state stays: the keys that move, type or edit again go on, so a
-        form is filled at a normal pace. Only the keys that would close it
-        wait, for the quiet time from now (edit_just_ended): an Escape (a
-        second one pressed before the user saw the first one end the edit
-        would close the dialog, the form's edits with it) and, inline, a
-        digit that runs a numbered action (typed on as if still editing,
-        it ran 1. Save). (A second Enter only edits the field again.)"""
+        """A field edit in it has ended (Enter kept it, Escape or Ctrl+C
+        dropped it). Its state stays: the keys that move, type or edit
+        again go on, so a form is filled at a normal pace. Only the keys
+        that would close it wait, for the quiet time from now
+        (edit_just_ended): an Escape or a Ctrl+C (a second one pressed
+        before the user saw the first one end the edit would close the
+        dialog, the form's edits with it) and, inline, a digit that runs a
+        numbered action (typed on as if still editing, it ran 1. Save). (A
+        second Enter only edits the field again.)"""
         if self.is_open:
             self.edit_ended_at = time.monotonic()
 
     def edit_just_ended(self) -> bool:
         """Whether the quiet time since the last field edit ended hasn't
-        passed: an Escape, or an inline dialog's action digit, read now is
-        dropped. Counted from the edit's end alone: a key dropped meanwhile
-        doesn't extend it, so Escape pressed again and again still closes
-        the dialog."""
+        passed: an Escape or a Ctrl+C, or an inline dialog's action digit,
+        read now is dropped. Counted from the edit's end alone: a key
+        dropped meanwhile doesn't extend it, so Escape pressed again and
+        again still closes the dialog."""
         ended = self.edit_ended_at
         # The quiet time is read here, each time, so a test can change it.
         return ended is not None and time.monotonic() - ended < _SETTLE_SECONDS
@@ -398,23 +403,31 @@ class KeyGate:
     def _tail(self, head: KeyPress, processor: Any) -> KeyPress | None:
         """The key read with an Escape (an Alt key): the next one queued,
         which prompt_toolkit parsed with it. Dropping the Escape alone left
-        the arrow to move the focus."""
+        the arrow to move the focus. Never a key that isn't typing, nor a
+        Ctrl+C: under the notice of a dialog that ignores Escape, the
+        Escape is dropped, and the Ctrl+C read with it still closes it."""
         if head.key != Keys.Escape or not processor.input_queue:
             return None
         following: KeyPress = processor.input_queue[0]
-        return None if following.key in _PASSED_KEYS else following
+        if following.key in _PASSED_KEYS or following.key in _CTRL_C_KEYS:
+            return None
+        return following
 
     def _decide(self, head: KeyPress, tail: KeyPress | None) -> bool:
         if any(head is t for t in self._dropped_tails):  # G6: the rest of a dropped Alt key
             self._dropped_tails = [t for t in self._dropped_tails if t is not head]
             return True
-        if head.key in _PASSED_KEYS:  # G1: Ctrl+C, and what isn't typing
+        top = self._top()
+        if head.key in _PASSED_KEYS:  # G1: what isn't typing
+            return False
+        if head.key in _CTRL_C_KEYS and not isinstance(top, Opening):
+            # G1: Ctrl+C at the prompt stops the query. It isn't typing: an
+            # Enter after it still waits (G9).
             return False
         # G4: a key is judged when it's read. The terminal holds a lone
         # Escape the app's ttimeoutlen (it may start a sequence); while a
         # dialog is open that's _DIALOG_TTIMEOUTLEN (DialogManager.show),
         # so it's read as soon as any other key would be.
-        top = self._top()
         drop = False
         if isinstance(top, Opening):
             drop = self._at_dialog(top, head)
@@ -436,13 +449,12 @@ class KeyGate:
             # G3: not drawn as itself. Not drawn yet, every key is typing
             # going on; under a notice (a box's "Terminal too small", or
             # prompt_toolkit's "Window too small"), a key answers what isn't
-            # on screen. Only Escape gets through, read under the notice,
-            # on a dialog that takes it.
-            return not (
-                head.key == Keys.Escape
-                and opening.dialog.escapable
-                and opening.notice_shown
+            # on screen. Only the keys that leave it get through, read under
+            # the notice: Escape on a dialog that takes it, and Ctrl+C.
+            leaves = head.key in _CTRL_C_KEYS or (
+                head.key == Keys.Escape and opening.dialog.escapable
             )
+            return not (leaves and opening.notice_shown)
         if opening.state is State.AVAILABLE:
             if (head.key == Keys.Escape and _SETTLE_SECONDS > 0
                     and time.monotonic() - opening.available_at < _DIALOG_TTIMEOUTLEN):
@@ -455,21 +467,26 @@ class KeyGate:
                 opening.settle_again()
                 return True
             if opening.editing:
-                # A field edit is on top: its keys are its own (Escape ends
-                # it). (An edit begins only at an available dialog: one open
-                # while a notice stood in for it settles again first, as the
-                # dialog.)
+                # A field edit is on top: its keys are its own (Escape and
+                # Ctrl+C end it). (An edit begins only at an available
+                # dialog: one open while a notice stood in for it settles
+                # again first, as the dialog.)
                 return False
             # It takes every key, but soon after a field edit ended the
             # ones that would close the form the user is filling in: an
-            # Escape, and inline a digit that runs a numbered action.
+            # Escape or a Ctrl+C, and inline a digit that runs a numbered
+            # action.
             if not opening.edit_just_ended():
                 return False
-            return head.key == Keys.Escape or self._runs_an_action(opening, head)
+            return (
+                head.key == Keys.Escape
+                or head.key in _CTRL_C_KEYS
+                or self._runs_an_action(opening, head)
+            )
         # G3: drawn and settling. Each key read restarts the quiet time;
         # the keys that move go through, but one that changes the focused
         # field's value (a checkbox's Left and Right: FieldControl.value_keys)
-        # waits, as the keys that answer it do.
+        # waits, as the keys that answer it do (Ctrl+C among them).
         opening.key_read()
         if head.key not in _MOVING_KEYS:
             return True

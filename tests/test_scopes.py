@@ -234,16 +234,20 @@ def _drops(opening: Opening, key: Keys | str) -> bool:
     return gate.drops()
 
 
-async def test_under_a_notice_only_an_escape_gets_through():
+async def test_under_a_notice_only_escape_and_ctrl_c_get_through():
     """The notice says Esc cancels: an Escape read under it reaches an
-    escapable dialog. Any other key, an Escape at a dialog not drawn yet
-    (typing going on), or one at a dialog that ignores Escape is dropped."""
+    escapable dialog, and Ctrl+C (SIGINT while the session prints) any
+    dialog, one that ignores Escape too. Any other key, an Escape or a
+    Ctrl+C at a dialog not drawn yet (typing going on), or an Escape at a
+    dialog that ignores it is dropped."""
     never_drawn = _opening()
-    assert _drops(never_drawn, Keys.Escape)
+    for key in (Keys.Escape, Keys.ControlC, Keys.SIGINT):
+        assert _drops(never_drawn, key), key
 
     noticed = _opening()
     noticed.drawn(itself=False)
-    assert not _drops(noticed, Keys.Escape)
+    for key in (Keys.Escape, Keys.ControlC, Keys.SIGINT):
+        assert not _drops(noticed, key), key
     for key in (Keys.ControlM, Keys.Right, Keys.Tab, "y", " "):
         assert _drops(noticed, key), key
 
@@ -251,6 +255,49 @@ async def test_under_a_notice_only_an_escape_gets_through():
     stuck = Opening(dialog, asyncio.get_running_loop())
     stuck.drawn(itself=False)
     assert _drops(stuck, Keys.Escape)
+    for key in (Keys.ControlC, Keys.SIGINT):
+        assert not _drops(stuck, key), key
+
+
+@pytest.mark.parametrize("key", [Keys.ControlC, Keys.SIGINT], ids=["ctrl-c", "sigint"])
+async def test_ctrl_c_at_a_drawn_dialog_waits_until_it_is_available(monkeypatch, key):
+    """Ctrl+C closes a dialog, so it waits as the keys that answer one do:
+    dropped while it settles, the quiet time starting again; let through
+    once it's available; dropped once its result is set (G5)."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 0.4)
+    opening = _opening()
+    try:
+        opening.drawn(itself=True)
+        await asyncio.sleep(0.2)
+        assert _drops(opening, key)
+        await asyncio.sleep(0.3)  # 0.5 s after the draw, 0.3 s after the key
+        assert opening.state is State.ENTERED
+        await asyncio.sleep(0.25)
+        assert opening.state is State.AVAILABLE
+        assert not _drops(opening, key)
+        opening.answer("x")
+        assert _drops(opening, key)
+    finally:
+        opening.exit()
+
+
+async def test_a_cancel_from_code_closes_it_for_a_key_read_in_the_same_turn():
+    """Guard (review 7 finding 2): a cancel of its awaiter (session.exit(),
+    a task cancelled elsewhere) cancels its future at once, and the
+    callback that marks it unavailable waits for the next loop turn: a key
+    read in the same turn found it open (an Enter pressed its button). It's
+    closed once its future is done: the key is dropped (G5). (Ctrl+C no
+    longer cancels the awaiter: it answers the dialog in its own turn.)"""
+    opening = _opening()
+    try:
+        opening.drawn(itself=True)
+        assert opening.state is State.AVAILABLE  # the suite's quiet time is 0
+        opening.future.cancel()
+        assert opening.state is State.AVAILABLE  # its callbacks haven't run
+        assert not opening.is_open
+        assert _drops(opening, Keys.ControlM)
+    finally:
+        opening.exit()
 
 
 @pytest.mark.parametrize("end", [
@@ -429,6 +476,37 @@ async def test_the_wait_after_an_edit_is_fixed_from_its_end(monkeypatch):
             assert _read(gate, Keys.Down) is False
         clock.now += 0.06  # 0.31 s after the edit's end
         assert _read(gate, Keys.Escape) is False
+    finally:
+        opening.exit()
+
+
+async def test_soon_after_an_edit_ends_a_ctrl_c_waits_as_an_escape_does(monkeypatch):
+    """A second Ctrl+C pressed before the user saw the first one end the
+    edit would close the form, its edits with it."""
+    opening, gate, clock = _edit_just_ended(monkeypatch, 0.3)
+    try:
+        clock.now += 0.1
+        assert _read(gate, Keys.ControlC) is True
+        assert _read(gate, Keys.SIGINT) is True
+        clock.now += 0.25  # 0.35 s after the edit's end
+        assert _read(gate, Keys.ControlC) is False
+        assert _read(gate, Keys.SIGINT) is False
+    finally:
+        opening.exit()
+
+
+async def test_a_ctrl_c_read_just_after_it_became_available_is_taken(monkeypatch):
+    """Guard: the rule for an Escape read sooner than _DIALOG_TTIMEOUTLEN
+    after the dialog became available (pressed while it settled, held by
+    the terminal) is Escape's alone: the terminal doesn't hold a Ctrl+C.
+    One read 0.01 s after it became available gets through, and the
+    dialog stays available."""
+    opening, gate, clock = _just_available(monkeypatch)
+    try:
+        clock.now += 0.01
+        assert _read(gate, Keys.ControlC) is False
+        assert _read(gate, Keys.SIGINT) is False
+        assert opening.state is State.AVAILABLE
     finally:
         opening.exit()
 
@@ -616,6 +694,24 @@ async def test_a_reentered_prompt_holds_until_a_key_other_than_enter(monkeypatch
     assert prompt.state is State.AVAILABLE
     await asyncio.sleep(0.2)
     assert prompt.state is State.AVAILABLE
+
+
+async def test_ctrl_c_at_a_reentered_prompt_is_let_through_and_keeps_the_hold(monkeypatch):
+    """Guard: at the prompt Ctrl+C stops the query; it isn't typing, so an
+    Enter after it still waits (G9). A key typed ends the hold."""
+    monkeypatch.setattr(_scopes, "_SETTLE_SECONDS", 5)
+    prompt = PromptScope()
+    prompt.reenter()
+    processor = SimpleNamespace(key_buffer=[], input_queue=deque())
+    gate = KeyGate(SimpleNamespace(key_processor=processor), lambda: prompt)  # type: ignore[arg-type]
+    try:
+        assert _read(gate, Keys.ControlC) is False
+        assert _read(gate, Keys.SIGINT) is False
+        assert prompt.state is State.ENTERED
+        assert _read(gate, "x") is False
+        assert prompt.state is State.AVAILABLE
+    finally:
+        prompt.exit()
 
 
 async def test_a_reentered_prompt_is_available_after_the_quiet_time(monkeypatch):

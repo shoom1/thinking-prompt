@@ -29,7 +29,7 @@ from tests.test_end_to_end import (
     wait_until,
     waiting_for_input,
 )
-from thinking_prompt import ThinkingPromptSession
+from thinking_prompt import ButtonConfig, Dialog, ThinkingPromptSession
 
 
 async def run_loop(
@@ -468,24 +468,30 @@ class TestPromptAsync:
             await run_loop(session, body, script)
         assert lines == ["x"]
 
-    async def test_ctrl_c_under_a_background_dialog_keeps_the_draft_quietly(self):
-        """The dialog has the focus: Ctrl+C neither clears the prompt under
-        it nor says Ctrl+D exits (in the dialog, it doesn't)."""
+    async def test_ctrl_c_closes_a_background_dialog_and_keeps_the_draft_quietly(self):
+        """Ctrl+C at the dialog is the dialog's: it closes it (as Escape
+        does), and neither clears the prompt under it nor says Ctrl+D
+        exits. The Enter read with it finds the dialog answered: it doesn't
+        send the draft either."""
+        lines: list[str] = []
         with piped_session(status_text="READY") as (session, inp):
 
             async def body() -> None:
                 with suppress(EOFError):
-                    await session.prompt_async()
+                    lines.append(await session.prompt_async())
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("draft")
                 await wait_until(lambda: session._default_buffer.text == "draft")
-                shown = asyncio.ensure_future(session.message_dialog("Note", "hello"))
+                shown = asyncio.ensure_future(session.show_dialog(
+                    Dialog("Note", "hello", [ButtonConfig("OK", result="ok")], escape_result="closed")
+                ))
                 await wait_until(lambda: dialog_rendered(session))
-                inp.send_text(CTRL_C + ENTER)  # Enter presses OK once the Ctrl+C is handled
-                await asyncio.wait_for(shown, 2)
+                inp.send_text(CTRL_C + ENTER)  # one write: one read
+                assert await asyncio.wait_for(shown, 2) == "closed"
                 assert session._default_buffer.text == "draft"
                 assert session._status_now() == "READY"
+                assert lines == []
 
             await run_loop(session, body, script)
 

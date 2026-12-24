@@ -200,17 +200,20 @@ class Dialog:
     has been drawn (while a "too small" notice stands in for it, only
     Escape, if escapable, and Ctrl+C). After its first draw, and after
     it's drawn again following a notice, it ignores the keys that answer
-    it (Enter, Space, Escape, letters, digits, a paste) until 0.4 s pass
-    with no key; the arrows, Home/End, PgUp/PgDn, Tab and Shift+Tab move
-    meanwhile (but Left and Right on a checkbox or select field, which
-    change it, wait too). For 0.4 s after a field edit ends, only Escape
-    (a second one would close the form) and, inline, the digits that run
-    a numbered action are ignored. Escape is read at once: while a dialog
-    is open, the wait that tells a lone Escape from the start of another
-    key is 0.05 s. Ctrl+C cancels the running query, and a dialog it
-    awaits with it; a dialog a background task shows stays open. Escape
-    read with an arrow (Alt+arrow) is ignored; Escape with a letter
-    closes the dialog. Two-key bindings work once it has settled.
+    it (Enter, Space, Escape, Ctrl+C, letters, digits, a paste) until
+    0.4 s pass with no key; the arrows, Home/End, PgUp/PgDn, Tab and
+    Shift+Tab move meanwhile (but Left and Right on a checkbox or select
+    field, which change it, wait too). For 0.4 s after a field edit ends,
+    only Escape and Ctrl+C (a second one would close the form) and,
+    inline, the digits that run a numbered action are ignored. Escape is
+    read at once: while a dialog is open, the wait that tells a lone
+    Escape from the start of another key is 0.05 s. Ctrl+C closes the
+    dialog as Escape does, with escape_result, even if it isn't
+    escapable: the code that awaits it goes on, and so does the running
+    query (a second Ctrl+C, at the prompt, cancels it). In a field edit,
+    Escape and Ctrl+C end the edit. Escape read with an arrow (Alt+arrow)
+    is ignored; Escape with a letter closes the dialog. Two-key bindings
+    work once it has settled.
 
     The class attributes are the only defaults: constructor arguments
     override them per instance, subclasses override them as class attributes.
@@ -231,8 +234,10 @@ class Dialog:
         align_values: Where field values start: "labels" (default: two
             columns after the longest label or description), "right" (the
             row's right edge) or a column number (longer labels cut with "…").
-        escape_result: What Escape and cancel() return (default None).
-        escapable: If False, Escape does nothing (default True).
+        escape_result: What Escape, Ctrl+C and cancel() return (default
+            None).
+        escapable: If False, Escape does nothing (default True); Ctrl+C
+            still closes the dialog.
         width: The box's columns, never fewer than its buttons take; "full"
             for all the terminal's columns; None (default) to fit its
             content. Box dialogs only.
@@ -867,10 +872,11 @@ class DialogManager:
         return self._box.rows(width, max_rows)
 
     def _create_key_bindings(self) -> KeyBindings:
-        """Escape, and the keys that scroll a body that doesn't fit: PgUp/PgDn,
-        and in a box whose body is text also ↑↓ (its buttons use ←→ and Tab;
-        with fields, ↑↓ scroll on the way between them: RowNavigator.step;
-        on a widget, past its first and last lines: ScrollRegion.scrolls_past)."""
+        """Escape and Ctrl+C, and the keys that scroll a body that doesn't
+        fit: PgUp/PgDn, and in a box whose body is text also ↑↓ (its buttons
+        use ←→ and Tab; with fields, ↑↓ scroll on the way between them:
+        RowNavigator.step; on a widget, past its first and last lines:
+        ScrollRegion.scrolls_past)."""
         kb = KeyBindings()
 
         @kb.add("escape", Keys.Any, filter=Condition(self._alt_key))
@@ -885,6 +891,24 @@ class DialogManager:
             dialog = opening.dialog if opening is not None else None
             if dialog is not None and dialog.escapable:
                 dialog.set_result(dialog.escape_result)
+
+        # Ctrl+C (SIGINT while the session prints) closes the dialog as
+        # Escape does, one that ignores Escape too: the query awaiting it
+        # gets escape_result and goes on, and a second Ctrl+C, at the
+        # prompt, stops it. After the session's own Ctrl+C in
+        # app.key_bindings (_put_key_bindings_last), so it wins while a
+        # dialog is open. One handler for each key: _put_key_bindings_last
+        # moves bindings by their handler, and with one handler for both
+        # it kept only the second.
+        def add_ctrl_c(key: str) -> None:
+            @kb.add(key, filter=Condition(lambda: self._opening is not None))
+            def handle_ctrl_c(event: Any) -> None:
+                opening = self._opening
+                if opening is not None:
+                    opening.dialog.set_result(opening.dialog.escape_result)
+
+        add_ctrl_c("c-c")
+        add_ctrl_c("<sigint>")
 
         overflows = Condition(self._overflows)
         text_box = Condition(lambda: self._box.view is not None and self._box.view.text_only)
@@ -1098,7 +1122,8 @@ class DialogManager:
             dialog: The Dialog to show.
 
         Returns:
-            The result value set by the dialog (via button click or Escape).
+            The result value set by the dialog (via button click, Escape or
+            Ctrl+C).
 
         Raises:
             RuntimeError: If the session isn't running (not started yet, or

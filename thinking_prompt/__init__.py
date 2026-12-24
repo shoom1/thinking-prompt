@@ -28,7 +28,8 @@ Example:
 Key bindings (defaults; set expand_key on the session):
     Ctrl+T: Expand/collapse the thinking boxes
     Ctrl+C: Cancel the running handler; at an idle prompt, clear the line
-            and end the boxes nobody else will. Never exits
+            and end the boxes nobody else will; at a dialog, close it as
+            Escape does (the handler goes on). Never exits
     Ctrl+D: Exit (at an empty prompt, with no handler running)
 """
 
