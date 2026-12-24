@@ -262,6 +262,15 @@ def keys_after_own_draw(
     app.after_render += after_render
 
 
+def press_ctrl_c(session: ThinkingPromptSession, inp: PipeInput, how: str) -> None:
+    """Ctrl+C as the terminal sends it ("ctrl-c"), or as SIGINT ("sigint"),
+    as it comes while the session prints (the terminal in cooked mode)."""
+    if how == "sigint":
+        session.app.key_processor.send_sigint()
+    else:
+        inp.send_text(CTRL_C)
+
+
 def inline_open(session: ThinkingPromptSession) -> bool:
     dm = session._dialog_manager
     return dm is not None and dm.inline_view is not None
@@ -3110,27 +3119,54 @@ class TestKeysTypedAsADialogOpens:
 
             await run_with(session, handler, script)
 
-    async def test_sigint_still_stops_the_query(self):
-        """Review 6 (mutant K04): Ctrl+C read while the session prints
-        comes as SIGINT (the terminal in cooked mode); a settling dialog
-        lets it through, as it does Ctrl+C."""
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    @pytest.mark.parametrize("how", ["ctrl-c", "sigint"])
+    async def test_ctrl_c_while_it_settles_is_dropped_and_restarts_the_quiet_time(
+        self, placement: str, how: str
+    ):
+        """Ctrl+C at a dialog is judged as Escape is: read while the dialog
+        settles, it's dropped (the query goes on, the dialog stays open),
+        and the quiet time starts again from it. Review 6 (mutant K04):
+        Ctrl+C read while the session prints comes as SIGINT (the terminal
+        in cooked mode), judged as Ctrl+C. (A settling dialog let both
+        through, and they cancelled the query.) The Ctrl+C comes 0.2 s
+        after the draw: available 0.3 s after the draw, the dialog would
+        have been so 0.1 s after it."""
+        answers: list[Any] = []
         ended: list[str] = []
+        read_at: list[float] = []
 
         async def handler(text: str) -> None:
             try:
-                await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?")
+                answers.append(await session.yes_no_dialog(
+                    "Approve", "Run: rm -rf build/ ?", placement=placement
+                ))
             except asyncio.CancelledError:
                 ended.append("cancelled")
                 raise
 
         with piped_session() as (session, inp):
+            counter = KeyCounter(session)
 
             async def script(run: asyncio.Task[None]) -> None:
                 inp.send_text("clean up" + ENTER)
                 await wait_until(lambda: dialog_rendered(session))
-                session.app.key_processor.send_sigint()
-                await wait_until(lambda: ended == ["cancelled"], timeout=self.SETTLE / 2)
-                await wait_until(lambda: not dialog_open(session))
+                opening = session._dialogs._opening
+                assert opening is not None
+                await asyncio.sleep(self.SETTLE * 2 / 3)
+                assert opening.state is scopes_module.State.ENTERED
+                mark = counter.count
+                # When the key is read: the quiet time starts again then.
+                session.app.key_processor.after_key_press += lambda _: read_at.append(time.monotonic())
+                press_ctrl_c(session, inp, how)
+                await counter.reaches(mark + 1)
+                assert opening.state is scopes_module.State.ENTERED
+                assert dialog_open(session) and answers == [] and ended == []
+                await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
+                assert opening.available_at - read_at[0] > self.SETTLE * 2 / 3
+                inp.send_text(ENTER)
+                await wait_until(lambda: answers == [True])
+                assert ended == []
 
             await run_with(session, handler, script)
 
@@ -3150,27 +3186,6 @@ class TestKeysTypedAsADialogOpens:
                 await asyncio.sleep(1.5)  # past the wait for an Alt key's rest
                 inp.send_text(ENTER)
                 assert await asyncio.wait_for(shown, timeout=2) is True
-
-    async def test_ctrl_c_still_stops_the_query(self):
-        ended: list[str] = []
-
-        async def handler(text: str) -> None:
-            try:
-                await session.yes_no_dialog("Approve", "Run: rm -rf build/ ?")
-            except asyncio.CancelledError:
-                ended.append("cancelled")
-                raise
-
-        with piped_session() as (session, inp):
-
-            async def script(run: asyncio.Task[None]) -> None:
-                inp.send_text("clean up" + ENTER)
-                await wait_until(lambda: dialog_open(session))
-                inp.send_text(CTRL_C)
-                await wait_until(lambda: ended == ["cancelled"], timeout=self.SETTLE / 2)
-                await wait_until(lambda: not dialog_open(session))
-
-            await run_with(session, handler, script)
 
 
 class TestTheReadmesHeadlessRecipe:
@@ -3494,40 +3509,6 @@ class TestDialogEscape:
                 await wait_until(lambda: answers == [False])
 
             await run_with(session, handler, script)
-
-    @pytest.mark.parametrize("placement", ["box", "inline"])
-    async def test_ctrl_c_at_a_dialog_a_background_task_shows_leaves_it_open(self, placement: str):
-        """README, Dialogs: Ctrl+C cancels the running handler or query,
-        and a dialog it awaits with it; a dialog a background task shows
-        stays open, and the app keeps running. Escape then closes it."""
-        results: list[Any] = []
-        errors: list[BaseException] = []
-
-        async def ask() -> None:
-            try:
-                results.append(await session.show_dialog(
-                    Dialog("Pick", "Choose", [ButtonConfig("OK", result="ok")], placement=placement)
-                ))
-            except BaseException as exc:  # noqa: BLE001 - what the task ended with
-                errors.append(exc)
-
-        with piped_session() as (session, inp):
-
-            async def script(run: asyncio.Task[None]) -> None:
-                task = asyncio.create_task(ask())
-                await wait_until(lambda: dialog_rendered(session))
-                counter = KeyCounter(session)
-                inp.send_text(CTRL_C)
-                await counter.reaches(1)
-                await asyncio.sleep(0.2)
-                assert dialog_rendered(session) and not task.done()
-                assert not run.done()
-                inp.send_text(ESCAPE)
-                await wait_until(lambda: results == [None])
-                assert errors == []
-                assert not run.done()
-
-            await run_with(session, lambda text: None, script)
 
     async def test_escape_twice_closes_it(self):
         results: list[Any] = []
@@ -3902,6 +3883,229 @@ class TestDialogEscape:
                     pipe.send_text(ENTER)
                     assert await asyncio.wait_for(shown, timeout=2) is True
                 assert not session.app.is_running
+
+
+class TestCtrlCAtADialog:
+    """Ctrl+C at an open dialog closes it as Escape does, with its
+    escape_result, an escapable=False one too; the handler or query that
+    awaits it goes on, and a second Ctrl+C, at the prompt, cancels it.
+    (It cancelled the query, and a dialog a background task showed stayed
+    open.) While a dialog settles it's dropped: TestKeysTypedAsADialogOpens."""
+
+    @staticmethod
+    def _dialog(**kwargs: Any) -> Dialog:
+        return Dialog(
+            "Deploy", "Deploy to production?", [ButtonConfig("Deploy", result="deploy")],
+            escape_result="kept", **kwargs,
+        )
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    @pytest.mark.parametrize("escapable", [True, False], ids=["escapable", "ignores-escape"])
+    @pytest.mark.parametrize("how", ["ctrl-c", "sigint"])
+    async def test_it_closes_the_dialog_and_the_handler_goes_on(
+        self, placement: str, escapable: bool, how: str
+    ):
+        got: list[Any] = []
+        ended: list[str] = []
+        go_on = asyncio.Event()
+        dialog = self._dialog(escapable=escapable, placement=placement)
+
+        async def handler(text: str) -> None:
+            try:
+                got.append(await session.show_dialog(dialog))
+                await go_on.wait()  # the handler's work after the dialog
+                ended.append("done")
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
+                await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
+                press_ctrl_c(session, inp, how)
+                await wait_until(lambda: got == ["kept"])
+                await wait_until(lambda: not dialog_open(session))
+                assert ended == [] and session._query_running()
+                go_on.set()
+                await wait_until(lambda: ended == ["done"])
+                await wait_until(lambda: waiting_for_input(session))
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_a_second_ctrl_c_at_the_prompt_cancels_the_handler(self, placement: str):
+        got: list[Any] = []
+        ended: list[str] = []
+
+        async def handler(text: str) -> None:
+            try:
+                got.append(await session.show_dialog(self._dialog(placement=placement)))
+                await asyncio.Event().wait()  # the handler's work after the dialog
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+
+        with piped_session() as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(CTRL_C)
+                await wait_until(lambda: got == ["kept"] and not dialog_open(session))
+                assert ended == []
+                inp.send_text(CTRL_C)
+                await wait_until(lambda: ended == ["cancelled"])
+                await wait_until(lambda: waiting_for_input(session))
+                assert not run.done()
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize(("placement", "rows", "columns"), [("box", 24, 12), ("inline", 5, 70)])
+    @pytest.mark.parametrize("how", ["ctrl-c", "sigint"])
+    async def test_under_its_notice_it_closes_a_dialog_that_ignores_escape(
+        self, placement: str, rows: int, columns: int, how: str
+    ):
+        """A dialog the terminal is too small for shows its notice (a box's
+        "Terminal too small", inline prompt_toolkit's "Window too small"),
+        which takes only Escape, if escapable, and Ctrl+C, whatever
+        escapable is: a dialog that ignores Escape can still be left."""
+        got: list[Any] = []
+        dialog = self._dialog(escapable=False, placement=placement)
+
+        async def handler(text: str) -> None:
+            got.append(await session.show_dialog(dialog))
+
+        with piped_session(rows=rows, columns=columns) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_open(session))
+                opening = dialog._opening
+                assert opening is not None
+                await wait_until(lambda: opening.notice_shown)
+                assert not opening.ever_shown
+                press_ctrl_c(session, inp, how)
+                await wait_until(lambda: got == ["kept"])
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize(("placement", "rows", "columns"), [("box", 24, 12), ("inline", 5, 70)])
+    async def test_a_ctrl_c_read_with_an_escape_isnt_the_escapes_rest(
+        self, placement: str, rows: int, columns: int
+    ):
+        """G6 drops the key read with a dropped Escape (an Alt key's rest).
+        A Ctrl+C never is one: under the notice of a dialog that ignores
+        Escape, the Escape is dropped, and the Ctrl+C read with it still
+        closes the dialog."""
+        got: list[Any] = []
+        dialog = self._dialog(escapable=False, placement=placement)
+
+        async def handler(text: str) -> None:
+            got.append(await session.show_dialog(dialog))
+
+        with piped_session(rows=rows, columns=columns) as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_open(session))
+                opening = dialog._opening
+                assert opening is not None
+                await wait_until(lambda: opening.notice_shown)
+                inp.send_text(ESCAPE + CTRL_C)  # one write: one read
+                await wait_until(lambda: got == ["kept"])
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    @pytest.mark.parametrize("field", ["text", "dropdown"])
+    async def test_in_a_field_edit_it_ends_the_edit_as_escape_does(
+        self, quiet_time: float, placement: str, field: str
+    ):
+        """Ctrl+C in a field edit (a text field's, a dropdown's open menu)
+        ends it, the value as before, and the dialog stays open. A second
+        Ctrl+C read within the quiet time after the edit ended is dropped:
+        pressed before the user saw the first one end the edit, it would
+        close the form. One after it closes the dialog."""
+        got: list[Any] = []
+        if field == "text":
+            first: Field = TextField("first", "Name", default="ann")
+            edit, keys = "zzz", 3
+        else:
+            first = DropdownField("first", "Model", options=["gpt-4o", "o1", "o3"], default="gpt-4o")
+            edit, keys = DOWN, 1
+        before = "ann" if field == "text" else "gpt-4o"
+        dialog = Dialog(
+            "Settings", fields=[first, TextField("city", "City", default="x")],
+            buttons=[ButtonConfig("OK", result="ok")], escape_result="kept", placement=placement,
+        )
+
+        async def handler(text: str) -> None:
+            got.append(await session.show_dialog(dialog))
+
+        with piped_session() as (session, inp):
+            counter = KeyCounter(session)
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("go" + ENTER)
+                await wait_until(lambda: dialog_rendered(session))
+                opening = dialog._opening
+                assert opening is not None
+                await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
+                inp.send_text(ENTER)  # edit the first field
+                await wait_until(dialog._is_editing)
+                mark = counter.count
+                inp.send_text(edit)
+                await counter.reaches(mark + keys)
+                inp.send_text(CTRL_C)
+                await counter.reaches(mark + keys + 1)
+                assert not dialog._is_editing()
+                assert dialog.values["first"] == before
+                assert opening.is_open
+                inp.send_text(CTRL_C)  # at once
+                await counter.reaches(mark + keys + 2)
+                assert opening.is_open and got == []
+                await asyncio.sleep(quiet_time * 1.5)  # the user sees the edit gone
+                inp.send_text(CTRL_C)
+                await wait_until(lambda: got == ["kept"])
+
+            await run_with(session, handler, script)
+
+    @pytest.mark.parametrize("placement", ["box", "inline"])
+    async def test_it_closes_a_dialog_a_background_task_shows_and_keeps_the_draft(self, placement: str):
+        """README, Dialogs: a dialog a background task shows closes too,
+        with its escape_result, and the task goes on. The draft typed at
+        the prompt under it stays, nothing is said, and the app keeps
+        running. (Ctrl+C left such a dialog open.)"""
+        got: list[Any] = []
+        errors: list[BaseException] = []
+
+        async def ask() -> None:
+            try:
+                got.append(await session.show_dialog(self._dialog(placement=placement)))
+            except BaseException as exc:  # noqa: BLE001 - what the task ended with
+                errors.append(exc)
+
+        with piped_session(status_text="READY") as (session, inp):
+
+            async def script(run: asyncio.Task[None]) -> None:
+                inp.send_text("draft")
+                await wait_until(lambda: session._default_buffer.text == "draft")
+                task = asyncio.create_task(ask())
+                await wait_until(lambda: dialog_rendered(session))
+                inp.send_text(CTRL_C)
+                await wait_until(lambda: got == ["kept"] and task.done())
+                await wait_until(lambda: not dialog_open(session))
+                assert errors == []
+                assert session._default_buffer.text == "draft"
+                assert session._status_now() == "READY"
+                assert not run.done() and waiting_for_input(session)
+
+            await run_with(session, lambda text: None, script)
 
 
 class TestDialogsEndToEnd:
@@ -5068,25 +5272,39 @@ class TestDialogLifetime:
                 await asyncio.wait_for(session.show_dialog(self._dialog()), timeout=1)
 
     @pytest.mark.parametrize("placement", ["box", "inline"])
-    async def test_a_button_read_with_the_ctrl_c_that_cancels_its_dialog_does_nothing(self, placement: str):
+    @pytest.mark.parametrize("awaits", ["directly", "wait_for", "gather", "a_task"])
+    async def test_a_button_read_with_the_ctrl_c_that_closes_its_dialog_does_nothing(
+        self, placement: str, awaits: str
+    ):
         """Review 7 finding 2: Ctrl+C and Enter read together at a dialog
-        the query awaits. The cancel ended the show at once, but the dialog
-        was marked closed a loop turn later: the Enter ran its focused
-        button's handler (a deploy after Ctrl+C)."""
+        the query awaits. Ctrl+C cancelled the query, which ended the show
+        at once, but the dialog was marked closed a loop turn later: the
+        Enter ran its focused button's handler (a deploy after Ctrl+C). On
+        Python 3.10 and 3.11 a handler awaiting the show through
+        asyncio.wait_for() still ran it: the cancel reached the show a loop
+        step late. Ctrl+C now closes the dialog in its own turn, with
+        escape_result, and the Enter read with it finds it answered (G5),
+        however the handler awaits the show."""
         ran: list[str] = []
-        ended: list[str] = []
-        dialog = Dialog("Deploy", "Deploy to production?", placement=placement)
+        got: list[Any] = []
+        dialog = Dialog("Deploy", "Deploy to production?", placement=placement, escape_result="kept")
         dialog.buttons = [
             ButtonConfig("Deploy", handler=lambda: (ran.append("deploy"), dialog.set_result(True)), focused=True),
             ButtonConfig("Cancel", result=False),
         ]
 
+        async def show() -> Any:
+            if awaits == "wait_for":
+                return await asyncio.wait_for(session.show_dialog(dialog), timeout=10)
+            if awaits == "gather":
+                (result,) = await asyncio.gather(session.show_dialog(dialog))
+                return result
+            if awaits == "a_task":
+                return await asyncio.create_task(session.show_dialog(dialog))
+            return await session.show_dialog(dialog)
+
         async def handler(text: str) -> None:
-            try:
-                await session.show_dialog(dialog)
-            except asyncio.CancelledError:
-                ended.append("cancelled")
-                raise
+            got.append(await show())
 
         with piped_session() as (session, inp):
 
@@ -5098,7 +5316,7 @@ class TestDialogLifetime:
                 await wait_until(lambda: opening.state is scopes_module.State.AVAILABLE)
                 inp.send_text(CTRL_C + ENTER)  # one write: one read
                 await wait_until(lambda: not dialog_open(session) and waiting_for_input(session))
-                assert ended == ["cancelled"]
+                assert got == ["kept"]
                 assert ran == []
 
             await run_with(session, handler, script)
@@ -5309,9 +5527,14 @@ class TestInlineDialogs:
 
             await run_with(session, handler, script)
 
-    async def test_ctrl_c_cancels_the_handler_and_closes_the_dialog(self):
+    async def test_ctrl_c_closes_the_dialog_and_the_handler_goes_on(self):
+        """Ctrl+C closes an inline dialog as Escape does (its rows go), and
+        the handler gets its escape_result (None here): it isn't cancelled."""
+        got: list[Any] = []
+
         async def handler(text: str) -> None:
-            await session.show_dialog(self._dialog())
+            got.append(await session.show_dialog(self._dialog()))
+            got.append("went on")
 
         with piped_session() as (session, inp):
 
@@ -5320,6 +5543,7 @@ class TestInlineDialogs:
                 await wait_until(lambda: dialog_rendered(session))
                 inp.send_text(CTRL_C)
                 await wait_until(lambda: not dialog_open(session) and waiting_for_input(session))
+                assert got == [None, "went on"]
                 assert not inline_open(session)
 
             await run_with(session, handler, script)

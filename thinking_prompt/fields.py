@@ -789,7 +789,7 @@ class DropdownFieldControl(FieldControl[DropdownField]):
 
     def get_key_bindings(self) -> KeyBindings:
         """The menu's keys: Enter or Space opens it, ↑↓ choose, Enter keeps
-        the choice and Escape puts the old value back."""
+        the choice and Escape (or Ctrl+C) puts the old value back."""
         kb = KeyBindings()
         popup_closed = Condition(lambda: not self._editing)
         editing = Condition(lambda: self._editing)
@@ -812,7 +812,12 @@ class DropdownFieldControl(FieldControl[DropdownField]):
         def _confirm(event: Any) -> None:
             self.confirm_edit()
 
+        # Ctrl+C (SIGINT while the session prints) ends the edit as Escape
+        # does: the focused field's keys outrank the dialog's Ctrl+C, which
+        # closes the dialog.
         @kb.add("escape", filter=editing)
+        @kb.add("c-c", filter=editing)
+        @kb.add("<sigint>", filter=editing)
         def _cancel(event: Any) -> None:
             self.cancel_edit()
 
@@ -967,14 +972,20 @@ class TextFieldControl(FieldControl[TextField]):
         return self._edit_container if self._editing else self._window
 
     def _edit_key_bindings(self) -> KeyBindings:
-        """The input field's keys: Enter keeps the edit, Escape drops it."""
+        """The input field's keys: Enter keeps the edit, Escape (or Ctrl+C)
+        drops it."""
         kb = KeyBindings()
 
         @kb.add("enter")
         def _confirm(event: Any) -> None:
             self.confirm_edit()
 
+        # Ctrl+C (SIGINT while the session prints) ends the edit as Escape
+        # does: the focused field's keys outrank the dialog's Ctrl+C, which
+        # closes the dialog.
         @kb.add("escape")
+        @kb.add("c-c")
+        @kb.add("<sigint>")
         def _cancel(event: Any) -> None:
             self.cancel_edit()
 

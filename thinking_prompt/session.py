@@ -821,7 +821,9 @@ class ThinkingPromptSession:
         # else what's left at an idle prompt. The lines queued behind a query
         # go either way: stopped, nothing starts next. While the session
         # prints (run_in_terminal), the terminal is in cooked mode, and
-        # Ctrl+C arrives as SIGINT: prompt_toolkit's <sigint> key.
+        # Ctrl+C arrives as SIGINT: prompt_toolkit's <sigint> key. While a
+        # dialog is open, Ctrl+C is the dialog's: its binding, after this
+        # one, closes it (DialogManager), and the query goes on.
         @kb.add("c-c")
         @kb.add("<sigint>")
         def cancel(event: KeyPressEvent) -> None:
@@ -847,8 +849,8 @@ class ThinkingPromptSession:
                 self._cancel_query(by_user=True)
                 return
             # An idle prompt. The waiting prompt_async() is left alone: it
-            # still delivers the next line. A dialog open over it (a
-            # background task's) keeps the focus, and the draft under it.
+            # still delivers the next line. The draft is cleared where the
+            # prompt has the focus.
             cleared = at_prompt and bool(self._default_buffer.text)
             if cleared:
                 self._default_buffer.reset()
@@ -862,7 +864,7 @@ class ThinkingPromptSession:
                 # stop; say how to leave.
                 self._show_hint(self._BACKGROUND_STATUS)
             elif at_prompt and not (dropped or cleared or ended):
-                # Where Ctrl+D would exit (not in a dialog).
+                # Where Ctrl+D would exit (the prompt has the focus).
                 self._show_hint(self._IDLE_STATUS)
 
         # Exit (EOF) — only on an empty input line, matching readline
@@ -2546,7 +2548,7 @@ class ThinkingPromptSession:
             dialog: A Dialog, built with arguments or a subclass instance.
 
         Returns:
-            The result value set by the dialog (a button or Escape).
+            The result value set by the dialog (a button, Escape or Ctrl+C).
 
         Raises:
             RuntimeError: If the session isn't running: call it inside
